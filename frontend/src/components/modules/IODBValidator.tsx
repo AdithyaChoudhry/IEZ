@@ -89,11 +89,11 @@ function IODBValidation() {
   useEffect(() => { loadProfiles(); }, [loadProfiles]);
   useEffect(() => {
     setColumns([]);
-    if (!configure || !selectedFile) return;
+    if (!(configure || showRulesManager) || !selectedFile) return;
     const fd = new FormData(); fd.append('file', selectedFile);
     api.post<{ columns: string[] }>('/validator/columns', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
       .then((r) => setColumns(r.data.columns)).catch(() => setColumns([]));
-  }, [configure, selectedFile]);
+  }, [configure, showRulesManager, selectedFile]);
   const selectedProfile = profiles.find((p) => p.id === profileId) ?? null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -215,7 +215,7 @@ function IODBValidation() {
       {/* Dynamic Rules Manager */}
       {showRulesManager && (
         <div className="border border-gray-200 rounded-lg p-6 bg-gray-50">
-          <DynamicRulesManager addRequest={addRuleRequest} />
+          <DynamicRulesManager addRequest={addRuleRequest} columns={columns} />
         </div>
       )}
 

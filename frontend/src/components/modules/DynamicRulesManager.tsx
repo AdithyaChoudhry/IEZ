@@ -5,6 +5,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, Edit2, Save, X, Loader2, Shield } from 'lucide-react';
 import api from '@/services/api';
+import CompareRuleEditor, { blankComparison, describeRule, type CompareCondition } from './CompareRuleEditor';
 
 interface PredefinedRule {
   rule: number | string;
@@ -15,13 +16,11 @@ interface PredefinedRule {
 interface DynamicRule {
   id: string;
   name: string;
-  rule_type: 'COLUMN' | 'ROW' | 'DUPLICATE';
-  conditions: Array<{
-    column: string;
-    operator: string;
-    value: string;
-    logical_operator: string;
-  }>;
+  rule_type: 'COLUMN' | 'ROW' | 'DUPLICATE' | 'COMPARE';
+  conditions: CompareCondition[];
+  when?: CompareCondition[];
+  when_match?: 'all' | 'any';
+  match?: 'all' | 'any';
   target_column?: string;
   error_message: string;
   case_sensitive: boolean;
@@ -29,7 +28,8 @@ interface DynamicRule {
   is_active: boolean;
 }
 
-const RULE_TYPES = ['COLUMN', 'ROW', 'DUPLICATE'];
+const RULE_TYPES = ['COLUMN', 'ROW', 'DUPLICATE', 'COMPARE'];
+const RULE_TYPE_LABELS: Record<string, string> = { COMPARE: 'COMPARE COLUMNS' };
 const OPERATORS = ['==', '!=', 'contains', '!contains', 'in', '!in', 'empty', '!empty'];
 const OPERATOR_LABELS: Record<string, string> = {
   '==': 'equals',
@@ -44,7 +44,7 @@ const OPERATOR_LABELS: Record<string, string> = {
 const LOGICAL_OPERATORS = ['AND', 'OR'];
 
 /** `addRequest`: a number that grows every time the page's "Add Dynamic Rule" button is pressed - it opens a blank rule form. */
-export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: number }) {
+export default function DynamicRulesManager({ addRequest = 0, columns = [] }: { addRequest?: number; columns?: string[] }) {
   const [rules, setRules] = useState<DynamicRule[]>([]);
   const [predefinedRules, setPredefinedRules] = useState<PredefinedRule[]>([]);
   const [showPredefined, setShowPredefined] = useState(false);   // closed, so the custom rules and "Add Rule" are in view
@@ -93,6 +93,17 @@ export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: n
     } catch (error) {
       console.error('Failed to load predefined rules:', error);
     }
+  };
+
+  /** A comparison rule has its own editor: its conditions start fresh when the type is changed to or from it. */
+  const changeType = (rule_type: DynamicRule['rule_type']) => {
+    const was = formData.rule_type === 'COMPARE';
+    const is = rule_type === 'COMPARE';
+    setFormData({
+      ...formData, rule_type,
+      ...(is && !was ? { conditions: [blankComparison('column')], when: [], match: 'all' as const, when_match: 'all' as const } : {}),
+      ...(!is && was ? { conditions: [{ column: '', operator: '==', value: '', logical_operator: 'AND' }], when: [] } : {}),
+    });
   };
 
   const handleAddCondition = () => {
@@ -242,13 +253,13 @@ export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: n
                       rule.rule_type === 'DUPLICATE' ? 'bg-yellow-100 text-yellow-800' :
                       'bg-blue-100 text-blue-800'
                     }`}>
-                      {rule.rule_type}
+                      {RULE_TYPE_LABELS[rule.rule_type] || rule.rule_type}
                     </span>
                     <span className="font-semibold text-gray-800">{rule.name}</span>
                   </div>
                   
                   <p className="text-sm text-gray-600 mb-2">
-                    {rule.rule_type === 'DUPLICATE' 
+                    {rule.rule_type === 'COMPARE' ? describeRule(rule) : rule.rule_type === 'DUPLICATE' 
                       ? `Check "${rule.conditions[0]?.column}" for duplicates`
                       : rule.conditions.map((c, i) => (
                           <span key={i}>
@@ -330,17 +341,24 @@ export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: n
                 </label>
                 <select
                   value={formData.rule_type}
-                  onChange={(e) => setFormData({ ...formData, rule_type: e.target.value as any })}
+                  onChange={(e) => changeType(e.target.value as DynamicRule['rule_type'])}
+                  aria-label="Rule type"
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg"
                 >
                   {RULE_TYPES.map(type => (
-                    <option key={type} value={type}>{type}</option>
+                    <option key={type} value={type}>{RULE_TYPE_LABELS[type] || type}</option>
                   ))}
                 </select>
               </div>
             </div>
 
-            {/* Conditions */}
+            {formData.rule_type === 'COMPARE' ? (
+              <CompareRuleEditor
+                rule={{ conditions: formData.conditions || [], when: formData.when, match: formData.match, when_match: formData.when_match }}
+                columns={columns}
+                onChange={(patch) => setFormData({ ...formData, ...patch })}
+              />
+            ) : (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
                 Conditions *
@@ -404,6 +422,7 @@ export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: n
                 <Plus className="w-4 h-4" /> Add Condition
               </button>
             </div>
+            )}
 
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -419,10 +438,10 @@ export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: n
             </div>
 
             <div className="grid grid-cols-3 gap-4">
-              {formData.rule_type === 'ROW' && (
+              {(formData.rule_type === 'ROW' || formData.rule_type === 'COMPARE') && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Target Column
+                    {formData.rule_type === 'COMPARE' ? 'Highlight Column (optional)' : 'Target Column'}
                   </label>
                   <input
                     type="text"

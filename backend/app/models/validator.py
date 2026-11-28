@@ -58,13 +58,17 @@ class DynamicRuleCondition(BaseModel):
     operator: str
     value: str
     logical_operator: str = "AND"
+    compare_to: str = Field(default="value", pattern="^(value|column)$")   # COMPARE rules: value is a typed value or a column name
 
 
 class DynamicRuleCreate(BaseModel):
     """Create a new dynamic rule."""
     name: str = Field(..., min_length=1, max_length=200)
-    rule_type: str = Field(..., pattern="^(COLUMN|ROW|DUPLICATE)$")
+    rule_type: str = Field(..., pattern="^(COLUMN|ROW|DUPLICATE|COMPARE)$")
     conditions: List[DynamicRuleCondition]
+    when: List[DynamicRuleCondition] = []
+    when_match: str = Field(default="all", pattern="^(all|any)$")
+    match: str = Field(default="all", pattern="^(all|any)$")
     target_column: Optional[str] = None
     error_message: str = Field(..., min_length=1, max_length=500)
     case_sensitive: bool = False
@@ -75,8 +79,11 @@ class DynamicRuleCreate(BaseModel):
 class DynamicRuleUpdate(BaseModel):
     """Update an existing dynamic rule."""
     name: Optional[str] = Field(None, min_length=1, max_length=200)
-    rule_type: Optional[str] = Field(None, pattern="^(COLUMN|ROW|DUPLICATE)$")
+    rule_type: Optional[str] = Field(None, pattern="^(COLUMN|ROW|DUPLICATE|COMPARE)$")
     conditions: Optional[List[DynamicRuleCondition]] = None
+    when: Optional[List[DynamicRuleCondition]] = None
+    when_match: Optional[str] = Field(None, pattern="^(all|any)$")
+    match: Optional[str] = Field(None, pattern="^(all|any)$")
     target_column: Optional[str] = None
     error_message: Optional[str] = Field(None, min_length=1, max_length=500)
     case_sensitive: Optional[bool] = None
@@ -90,6 +97,9 @@ class DynamicRuleResponse(BaseModel):
     name: str
     rule_type: str
     conditions: List[Dict[str, Any]]
+    when: List[Dict[str, Any]] = []
+    when_match: str = "all"
+    match: str = "all"
     target_column: Optional[str]
     error_message: str
     case_sensitive: bool

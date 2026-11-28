@@ -14,6 +14,13 @@ Rule Types
               All conditions are evaluated with AND / OR chaining.
               Error is anchored to `target_column` if provided, otherwise
               to the TAG NO column.
+    COMPARE – Compares columns with other columns or with values:
+                  only where  `when` conditions hold (optional; `when_match` all / any)
+                  require     `conditions`           (`match` all / any)
+              The row is reported when the requirement does NOT hold. Each condition has
+              "compare_to": "column" | "value". A comparison with nothing to compare
+              (both cells blank / "-" / TBA, or a blank number) is skipped; text where a
+              number is needed is reported, and so is a column the IODB does not have.
 
 Condition schema (each condition dict)
     {
@@ -45,6 +52,7 @@ Advanced features
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -98,8 +106,16 @@ OPERATOR_LABELS: dict[str, str] = {
     "IS NOT EMPTY": "IS NOT EMPTY (cell has a value)",
 }
 
-RULE_TYPES: list[str]        = ["COLUMN", "ROW", "DUPLICATE"]
+RULE_TYPES: list[str]        = ["COLUMN", "ROW", "DUPLICATE", "COMPARE"]
 LOGICAL_OPERATORS: list[str] = ["AND", "OR"]
+
+
+COMPARE_OPERATORS = ("==", "!=", ">", ">=", "<", "<=", "CONTAINS", "NOT CONTAINS", "IN", "NOT IN", "IS EMPTY", "IS NOT EMPTY")
+_NUMERIC = (">", ">=", "<", "<=")
+_NOTHING = {"", "-", "--", "TBA", "NA", "N/A", "NAN", "NONE"}
+_WORDS = {"==": "equals", "!=": "differs from", ">": "greater than", ">=": "at least", "<": "less than", "<=": "at most",
+          "CONTAINS": "contains", "NOT CONTAINS": "does not contain", "IN": "is one of", "NOT IN": "is none of",
+          "IS EMPTY": "is empty", "IS NOT EMPTY": "is not empty"}
 
 
 # the Dynamic Rules Manager screen names some operators differently; saved rules carry those names
@@ -125,6 +141,11 @@ class DynamicRule:
     # For ROW rules: column whose cell is used as the error anchor.
     # Empty → use TAG NO column.
     target_column:  str        = ""
+
+    # COMPARE rules only: which rows are checked, and whether all or any of the conditions must hold
+    when:           list[dict] = field(default_factory=list)
+    when_match:     str        = "all"
+    match:          str        = "all"
 
     error_message:  str        = "Validation failed"
     case_sensitive: bool       = False
@@ -394,6 +415,114 @@ def _evaluate_rule_on_row(
         return bool(result)
 
 
+# ── Column comparison (COMPARE rules) ─────────────────────────────────────────
+def _plain(name: Any) -> str:
+    return re.sub(r"\s+", " ", str(name if name is not None else "")).strip().upper()
+
+
+def _column(name: str, col_names: list) -> Any:
+    wanted = _plain(name)
+    return next((c for c in col_names if _plain(c) == wanted), None) if wanted else None
+
+
+def _text(val: Any) -> str:
+    if val is None or (not isinstance(val, str) and pd.isna(val)):
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        val = int(val)
+    return re.sub(r"\s+", " ", str(val)).strip()
+
+
+def _number(text: str) -> float | None:
+    if re.fullmatch(r"[+-]?\d{1,3}(,\d{3})+(\.\d+)?", text):
+        text = text.replace(",", "")
+    return _to_num(text)
+
+
+def compare_columns(rule: "DynamicRule") -> list[str]:
+    """Every column a COMPARE rule reads."""
+    out = []
+    for cond in [*rule.when, *rule.conditions]:
+        out.append(cond.get("column", ""))
+        if cond.get("compare_to") == "column" and normalize_operator(cond.get("operator")) not in ("IS EMPTY", "IS NOT EMPTY"):
+            out.append(cond.get("value", ""))
+    return out
+
+
+def compare_rule_problem(rule: "DynamicRule") -> str:
+    """Why a COMPARE rule cannot be saved ("" = it is complete)."""
+    if not rule.conditions:
+        return "Add at least one comparison that must be true."
+    for cond in [*rule.when, *rule.conditions]:
+        op = normalize_operator(cond.get("operator"))
+        if not _plain(cond.get("column")):
+            return "Every comparison needs a column."
+        if op not in COMPARE_OPERATORS:
+            return f"'{cond.get('operator')}' is not a comparison of this rule type."
+        if op in ("IS EMPTY", "IS NOT EMPTY"):
+            continue
+        if cond.get("compare_to") == "column":
+            if op in ("IN", "NOT IN"):
+                return "A list comparison needs typed values, not a column."
+            if not _plain(cond.get("value")):
+                return f"Choose the column that '{cond.get('column')}' is compared with."
+        elif not str(cond.get("value", "")).strip():
+            return f"Enter the value that '{cond.get('column')}' is compared with."
+    return ""
+
+
+def _check(cond: dict, row: pd.Series, col_names: list, case_sensitive: bool) -> tuple[bool | None, str]:
+    """(True it holds / False it does not / None nothing to compare, what was seen)."""
+    op = normalize_operator(cond.get("operator"))
+    left_name = _column(cond.get("column", ""), col_names)
+    left = _text(row.get(left_name))
+    seen = f"{_plain(left_name)} = '{left}'"
+    if op in ("IS EMPTY", "IS NOT EMPTY"):
+        return ((left == "") == (op == "IS EMPTY")), f"{seen}, expected: {_WORDS[op]}"
+    by_column = cond.get("compare_to") == "column"
+    if by_column:
+        right_name = _column(cond.get("value", ""), col_names)
+        right = _text(row.get(right_name))
+        what = f"{seen}, expected: {_WORDS[op]} {_plain(right_name)} = '{right}'"
+        if left.upper() in _NOTHING and right.upper() in _NOTHING:
+            return None, what
+    else:
+        right = _text(cond.get("value", ""))
+        what = f"{seen}, expected: {_WORDS[op]} '{right}'"
+    left_n, right_n = _number(left), _number(right)
+    if op in _NUMERIC:
+        if left.upper() in _NOTHING or right.upper() in _NOTHING:
+            return None, what
+        if left_n is None or right_n is None:
+            return False, f"{what}; '{left if left_n is None else right}' is not a number"
+        return {">": left_n > right_n, ">=": left_n >= right_n, "<": left_n < right_n, "<=": left_n <= right_n}[op], what
+    fold = (lambda s: s) if case_sensitive else str.upper
+    a, b = fold(left), fold(right)
+    if op in ("==", "!="):
+        same = left_n == right_n if left_n is not None and right_n is not None else a == b
+        return (same if op == "==" else not same), what
+    if op in ("CONTAINS", "NOT CONTAINS"):
+        inside = bool(b) and b in a
+        return (inside if op == "CONTAINS" else not inside), what
+    listed = a in {fold(x.strip()) for x in right.split(",")}
+    return (listed if op == "IN" else not listed), what
+
+
+def evaluate_compare(rule: "DynamicRule", row: pd.Series, col_names: list) -> str | None:
+    """None when the row passes (or the rule does not apply to it), else what was found."""
+    if rule.when:
+        held = [_check(c, row, col_names, rule.case_sensitive)[0] is True for c in rule.when]
+        if not (any(held) if rule.when_match == "any" else all(held)):
+            return None
+    results = [_check(c, row, col_names, rule.case_sensitive) for c in rule.conditions]
+    failed = [what for ok, what in results if ok is False]
+    if rule.match == "any":
+        violated = bool(failed) and not any(ok is True for ok, _ in results)
+    else:
+        violated = bool(failed)
+    return "; ".join(failed) if violated else None
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 def run_dynamic_rules(
     df: pd.DataFrame,
@@ -497,7 +626,21 @@ def run_dynamic_rules(
                 "source":    "dynamic",
             })
 
-    # ── COLUMN and ROW rules — per-row evaluation ──────────────────────────────
+    # ── COMPARE rules: one that names a column this IODB lacks is reported once, never silently passed ──
+    skipped = set()
+    for rule in active:
+        if rule.rule_type != "COMPARE":
+            continue
+        missing = sorted({name for name in compare_columns(rule) if _column(name, col_names) is None})
+        if missing or not rule.conditions:
+            skipped.add(rule.id)
+            why = (f"column(s) not in this IODB: {', '.join(missing)}" if missing else "it has no comparison")
+            first = col_names[0] if col_names else ""
+            errors.append({"row": 1, "sno": "-", "tag": "-", "column": first, "cell": _get_cell_address(col_names, str(first), 1),
+                           "message": f"Rule '{rule.name}' was not checked: {why}.", "rule": f"D:{rule.id}", "rule_name": rule.name,
+                           "rule_type": "COMPARE", "source": "dynamic"})
+
+    # ── COLUMN, ROW and COMPARE rules — per-row evaluation ─────────────────────
     for i in range(len(df)):
         row_series = df.iloc[i]
         row_idx    = int(df.index[i]) + 2
@@ -506,6 +649,17 @@ def run_dynamic_rules(
         for rule in active:
             if rule.rule_type == "DUPLICATE":
                 continue   # already handled above
+            if rule.rule_type == "COMPARE":
+                found = None if rule.id in skipped else evaluate_compare(rule, row_series, col_names)
+                if found is None:
+                    continue
+                anchor = _column(rule.target_column or rule.conditions[0].get("column", ""), col_names) \
+                    or _column(rule.conditions[0].get("column", ""), col_names)
+                errors.append({"row": row_idx, "sno": sno_v, "tag": tag_v, "column": anchor,
+                               "cell": _get_cell_address(col_names, str(anchor), row_idx),
+                               "message": f"{rule.error_message} [{found}]", "rule": f"D:{rule.id}", "rule_name": rule.name,
+                               "rule_type": "COMPARE", "source": "dynamic"})
+                continue
             if not _evaluate_rule_on_row(rule, row_series, col_names):
                 continue
 

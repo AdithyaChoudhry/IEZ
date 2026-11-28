@@ -31,6 +31,7 @@ sys.path.insert(0, '/app')
 from utils.template_processor import process_iodb_validation
 from utils.validation_profiles import Profile
 from utils.dynamic_rules import (
+    compare_rule_problem,
     DynamicRule,
     load_rules,
     add_rule,
@@ -261,6 +262,7 @@ async def list_rules(current_user: User = Depends(get_current_user)):
             name=rule.name,
             rule_type=rule.rule_type,
             conditions=rule.conditions,
+            when=rule.when, when_match=rule.when_match, match=rule.match,
             target_column=rule.target_column,
             error_message=rule.error_message,
             case_sensitive=rule.case_sensitive,
@@ -269,6 +271,12 @@ async def list_rules(current_user: User = Depends(get_current_user)):
         )
         for rule in rules
     ]
+
+
+def _require_complete(rule) -> None:
+    problem = compare_rule_problem(rule) if rule.rule_type == "COMPARE" else ""
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
 
 
 @router.post("/rules", response_model=DynamicRuleResponse, status_code=status.HTTP_201_CREATED)
@@ -282,13 +290,18 @@ async def create_rule(
         name=rule_data.name,
         rule_type=rule_data.rule_type,
         conditions=[cond.dict() for cond in rule_data.conditions],
-        target_column=rule_data.target_column,
+        when=[cond.dict() for cond in rule_data.when],
+        when_match=rule_data.when_match,
+        match=rule_data.match,
+        target_column=rule_data.target_column or "",
         error_message=rule_data.error_message,
         case_sensitive=rule_data.case_sensitive,
         priority=rule_data.priority,
         is_active=rule_data.is_active,
     )
     
+    _require_complete(new_rule)
+
     # Save rule
     add_rule(new_rule)
     
@@ -297,6 +310,7 @@ async def create_rule(
         name=new_rule.name,
         rule_type=new_rule.rule_type,
         conditions=new_rule.conditions,
+        when=new_rule.when, when_match=new_rule.when_match, match=new_rule.match,
         target_column=new_rule.target_column,
         error_message=new_rule.error_message,
         case_sensitive=new_rule.case_sensitive,
@@ -326,7 +340,12 @@ async def update_rule_endpoint(
     update_dict = rule_data.dict(exclude_unset=True)
     if "conditions" in update_dict:
         update_dict["conditions"] = [cond.dict() for cond in rule_data.conditions]
-    
+    if "when" in update_dict:
+        update_dict["when"] = [cond.dict() for cond in (rule_data.when or [])]
+    if "target_column" in update_dict:
+        update_dict["target_column"] = update_dict["target_column"] or ""
+    _require_complete(DynamicRule.from_dict({**current_rule.to_dict(), **update_dict}))
+
     update_rule(rule_id, **update_dict)
     
     # Reload to get updated rule
@@ -338,6 +357,7 @@ async def update_rule_endpoint(
         name=updated_rule.name,
         rule_type=updated_rule.rule_type,
         conditions=updated_rule.conditions,
+        when=updated_rule.when, when_match=updated_rule.when_match, match=updated_rule.match,
         target_column=updated_rule.target_column,
         error_message=updated_rule.error_message,
         case_sensitive=updated_rule.case_sensitive,

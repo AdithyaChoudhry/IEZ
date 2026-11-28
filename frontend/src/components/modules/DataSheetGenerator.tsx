@@ -57,8 +57,8 @@ interface IodbAnalysis { groups: IodbGroup[]; rows: number; supported: number; u
   excluded_types: { instrument_type: string; category: string; diagnostics: InstrumentDiagnostics }[];
   hidden?: { instrument_type: string; tag_count: number }[]; hidden_tags?: number }
 /** Saved workflows made before only physical instruments were listed may hold software tags: they are not restored. */
-const ELIGIBILITY_VERSION = 2;
-const NO_ELIGIBLE = 'No eligible physical instrument tags were found for the selected instrument type. Associated SOFT signals and non-applicable I/O classifications have been excluded.';
+const ELIGIBILITY_VERSION = 3;
+const NO_ELIGIBLE = 'No eligible physical instrument tags were found for the selected instrument type. Associated SOFT signals, DELETED records and non-applicable I/O classifications have been excluded.';
 /** Identifies an IODB by its content, so that a replaced file clears everything derived from the previous one. */
 async function fingerprintOf(file: File): Promise<string> {
   try {
@@ -1099,7 +1099,8 @@ export default function DataSheetGenerator() {
               <span className="text-sm font-bold" style={{ color: 'var(--t0)' }}>Upload IODB</span>
             </div>
             <p className="text-xs mb-3" style={{ color: 'var(--t2)' }}>
-              iEZ lists the physical instruments only: SOFT signals (software alarms and indications) are excluded, and each tag counts once.
+              iEZ lists the physical instruments only: SOFT signals (software alarms and indications) and records marked DELETED are excluded,
+              and each tag counts once.
               Each instrument type is matched to the standard datasheet template library ({libraryList.length ? `${libraryList.length} templates` : 'loading…'}). The IODB is only read.
             </p>
             {libraryList.length > 0 && (
@@ -1118,8 +1119,8 @@ export default function DataSheetGenerator() {
             )}
             {iodbAnalysis && (
               <p className="text-xs mt-3" style={{ color: 'var(--t2)' }}>
-                {iodbAnalysis.rows} rows · <b style={{ color: 'var(--t0)' }}>{iodbAnalysis.summary.eligible} physical instrument(s)</b> in {iodbAnalysis.groups.length} instrument type(s) · {iodbAnalysis.summary.soft_excluded} SOFT record(s) excluded · <b style={{ color: 'var(--ok)' }}>{iodbAnalysis.supported} with a template</b>
-                {iodbAnalysis.excluded_types.length > 0 && <> · <span title={iodbAnalysis.excluded_types.map((x) => `${x.instrument_type} (${x.diagnostics.records} records: ${x.diagnostics.soft_excluded} SOFT, ${x.diagnostics.not_applicable_excluded} other I/O)`).join('\n')} style={{ textDecoration: 'underline dotted', cursor: 'help' }}>{iodbAnalysis.excluded_types.length} type(s) with no eligible instrument not listed</span></>}
+                {iodbAnalysis.rows} rows · <b style={{ color: 'var(--t0)' }}>{iodbAnalysis.summary.eligible} physical instrument(s)</b> in {iodbAnalysis.groups.length} instrument type(s) · {iodbAnalysis.summary.soft_excluded} SOFT and {iodbAnalysis.summary.deleted_excluded} DELETED record(s) excluded · <b style={{ color: 'var(--ok)' }}>{iodbAnalysis.supported} with a template</b>
+                {iodbAnalysis.excluded_types.length > 0 && <> · <span title={iodbAnalysis.excluded_types.map((x) => `${x.instrument_type} (${x.diagnostics.records} records: ${x.diagnostics.soft_excluded} SOFT, ${x.diagnostics.deleted_excluded} DELETED, ${x.diagnostics.not_applicable_excluded} other I/O)`).join('\n')} style={{ textDecoration: 'underline dotted', cursor: 'help' }}>{iodbAnalysis.excluded_types.length} type(s) with no eligible instrument not listed</span></>}
                 {(iodbAnalysis.hidden?.length ?? 0) > 0 && <> · <span title={iodbAnalysis.hidden!.map(h => `${h.instrument_type} (${h.tag_count})`).join('\n')}>{iodbAnalysis.hidden!.length} non-instrument type(s) hidden (motors, valves, alarms, commands)</span></>}
                 {iodbAnalysis.unsupported.length > 0 && <> · <b style={{ color: 'var(--rose)' }}>{iodbAnalysis.unsupported.length} without</b></>}
                 {' '}· columns: {Object.entries(iodbAnalysis.columns).filter(([, v]) => v).map(([k, v]) => `${k} "${v}"`).join(', ')}
@@ -1220,7 +1221,6 @@ export default function DataSheetGenerator() {
                     style={{ background: checked ? 'var(--em-dim)' : 'var(--s3)', border: `1px solid ${checked ? 'rgba(59,130,246,0.3)' : 'transparent'}` }}>
                     <input type="checkbox" checked={checked} onChange={() => setSelectedTags(s => checked ? s.filter(x => x !== tag) : [...s, tag])} className="accent-emerald-500 w-3.5 h-3.5" />
                     <span className="text-xs font-mono font-bold flex-1" style={{ color: checked ? 'var(--em-lt)' : 'var(--t1)' }}>{tag}</span>
-                    {group?.deleted_tags.includes(tag) && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded" style={{ color: 'var(--gold)', border: '1px solid var(--gold)' }}>DELETED in IODB</span>}
                     {checked && <CheckCircle2 className="w-3.5 h-3.5" style={{ color: 'var(--em)' }} />}
                   </label>
                 );

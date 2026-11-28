@@ -268,8 +268,8 @@ def is_instrument_type(text: Any) -> bool:
 
 def analyze_iodb(iodb_bytes: bytes) -> dict:
     """
-    Instrument types of the IODB with their ELIGIBLE physical instruments only (utils.datasheet_eligibility): SOFT signals and
-    non-applicable I/O types never count. A type without an eligible instrument is not offered; it is listed in `excluded_types`.
+    Instrument types of the IODB with their ELIGIBLE physical instruments only (utils.datasheet_eligibility): SOFT signals, DELETED
+    records and non-applicable I/O types never count. A type without an eligible instrument is not offered; it is listed in `excluded_types`.
     """
     from . import datasheet_eligibility as DE
     df, err = _load_iodb_df(iodb_bytes)
@@ -289,7 +289,7 @@ def analyze_iodb(iodb_bytes: bytes) -> dict:
             continue
         label, diag = g.label, g.diagnostics()
         if not g.eligible:
-            excluded.append({"instrument_type": label, "category": g.category, "diagnostics": diag})
+            excluded.append({"instrument_type": label, "category": g.category, "diagnostics": diag, "deleted_tags": g.deleted_tags})
             continue
         m = match_type(label)
         how = "type"
@@ -310,12 +310,12 @@ def analyze_iodb(iodb_bytes: bytes) -> dict:
             others = index.other_types(tag, key)
             if others:
                 conflicts.append({"tag": rows[0].tag, "reason": f"also listed in the IODB as {', '.join(others)}"})
-            if len({r.deleted for r in rows}) > 1:
+            if tag in g.deleted:
                 conflicts.append({"tag": rows[0].tag, "reason": "has a DELETED row and a current row - the current row is used"})
         out.append({"instrument_type": label, "tag_count": len(g.eligible), "tags": g.eligible_tags,
                     "duplicates": sorted(r[0].tag for r in g.eligible.values() if len(r) > 1),
                     "category": g.category, "diagnostics": diag, "conflicts": conflicts,
-                    "deleted_tags": sorted(r[0].tag for r in g.eligible.values() if r[0].deleted),
+                    "deleted_tags": g.deleted_tags,
                     "spellings": sorted(g.spellings),
                     "template_id": m["template_id"], "template_name": names.get(m["template_id"]),
                     "status": m["status"], "candidates": [{"id": c, "name": names.get(c)} for c in m["candidates"]],
@@ -324,7 +324,8 @@ def analyze_iodb(iodb_bytes: bytes) -> dict:
     out.sort(key=lambda g: (g["template_id"] is None, g["instrument_type"].lower()))
     shown = [g["diagnostics"] for g in out] + [g["diagnostics"] for g in excluded]
     summary = {k: sum(d[k] for d in shown)
-               for k in ("records", "soft_excluded", "not_applicable_excluded", "no_tag_excluded", "duplicates_excluded", "eligible")}
+               for k in ("records", "soft_excluded", "deleted_excluded", "not_applicable_excluded", "no_tag_excluded", "duplicates_excluded",
+                         "eligible")}
     warnings = []
     if not cols["signal"]:
         warnings.append("The IODB has no SIGNAL I/O TYPE column: only gauges, local indicators and primary elements can be identified; "

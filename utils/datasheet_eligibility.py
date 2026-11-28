@@ -4,6 +4,7 @@ datasheet_eligibility.py - which IODB records are physical instruments that get 
 The one rule used by instrument-type discovery, the counts, the tag list, validation, generation and the tag-wise annexure:
 
     SIGNAL I/O TYPE contains SOFT                         never (a software signal is not a device), whatever its type or tag
+    STATUS (or the I/O type) starts with DELETED          never; a current row of the same tag still counts
     transmitter / switch / other field instrument         AI, DI, DO
     control valve / actuator                              AI, AO, DI, DO
     mechanical gauge                                      "-" or blank (no electrical signal)
@@ -113,7 +114,6 @@ class Row:
     position: int
     tag: str
     io: str
-    deleted: bool
 
 
 @dataclass
@@ -127,6 +127,8 @@ class Group:
     records: int = 0
     soft: int = 0
     no_tag: int = 0                                                                # records with a placeholder instead of a tag
+    deleted: "OrderedDict[str, str]" = field(default_factory=OrderedDict)          # tag key -> tag of rows otherwise eligible
+    deleted_records: int = 0
     not_applicable: Counter = field(default_factory=Counter)                       # I/O value -> records
     eligible: "OrderedDict[str, list]" = field(default_factory=OrderedDict)        # tag key -> eligible rows, preferred first
     all_tags: set = field(default_factory=set)
@@ -140,6 +142,11 @@ class Group:
         return sorted(rows[0].tag for rows in self.eligible.values())
 
     @property
+    def deleted_tags(self) -> list:
+        """Tags that are not listed only because they are DELETED in the IODB (no current eligible row)."""
+        return sorted(t for k, t in self.deleted.items() if k not in self.eligible)
+
+    @property
     def can_have_datasheet(self) -> bool:
         """A field instrument, or physical valve / actuator equipment (incl. its positioner); never a command, status or alarm point."""
         if self.field_instrument:
@@ -150,7 +157,7 @@ class Group:
     def diagnostics(self) -> dict:
         eligible_records = sum(len(r) for r in self.eligible.values())
         return {"records": self.records, "soft_excluded": self.soft, "not_applicable_excluded": sum(self.not_applicable.values()),
-                "no_tag_excluded": self.no_tag,
+                "no_tag_excluded": self.no_tag, "deleted_excluded": self.deleted_records,
                 "not_applicable_by_io": {k or "(blank)": v for k, v in sorted(self.not_applicable.items())},
                 "duplicates_excluded": eligible_records - len(self.eligible), "eligible": len(self.eligible)}
 
@@ -159,7 +166,7 @@ class Group:
 class Index:
     columns: dict
     groups: "OrderedDict[str, Group]"
-    tags: dict                                # tag key -> [(group key | "", io)] of every row of that tag
+    tags: dict                                # tag key -> [(group key | "", io, deleted)] of every row of that tag
 
     def other_types(self, tag: str, group_key: str) -> list:
         return [g.label for k, g in self.groups.items() if k != group_key and tag in g.eligible and g.can_have_datasheet]
@@ -181,7 +188,7 @@ def build_index(df: pd.DataFrame) -> Index:
         base = pick("type", i)
         desc = " ".join(x for x in (pick("name", i), pick("description", i)) if x)
         if not (base or desc):
-            tags.setdefault(tag_key(tag), []).append(("", io))
+            tags.setdefault(tag_key(tag), []).append(("", io, False))
             continue
         label = base or desc
         measuring = pick("measuring", i)
@@ -198,18 +205,20 @@ def build_index(df: pd.DataFrame) -> Index:
         g.records += 1
         k = tag_key(tag)
         g.all_tags.add(k)
-        tags.setdefault(k, []).append((key, io))
+        deleted = pick("status", i).upper().startswith("DELETE") or io.startswith("DELETE")
+        tags.setdefault(k, []).append((key, io, deleted))
         if io == "SOFT":
             g.soft += 1
         elif not is_real_tag(tag):
             g.no_tag += 1
+        elif deleted:
+            g.deleted_records += 1
+            if io.startswith("DELETE") or io in ALLOWED[g.category]:
+                g.deleted.setdefault(k, tag)
         elif io not in ALLOWED[g.category]:
             g.not_applicable[io] += 1
         else:
-            deleted = pick("status", i).upper().startswith("DELETE")
-            rows = g.eligible.setdefault(k, [])
-            rows.append(Row(i, tag, io, deleted))
-            rows.sort(key=lambda r: (r.deleted, r.position))                  # a live row is preferred to a deleted one
+            g.eligible.setdefault(k, []).append(Row(i, tag, io))
     return Index(cols, groups, tags)
 
 
@@ -226,8 +235,8 @@ def _selected_groups(index: Index, instrument_type: str) -> list:
 
 def eligible_frame(df: pd.DataFrame, instrument_type: str = "") -> pd.DataFrame:
     """
-    A COPY of the IODB holding only the eligible rows of `instrument_type` ("" = of any instrument type), the preferred row of each tag
-    first, with the tag written exactly as it is listed. Everything built from it (validation, datasheet, annexure) sees eligible
+    A COPY of the IODB holding only the eligible (current, not deleted) rows of `instrument_type` ("" = of any instrument type), with the
+    tag written exactly as it is listed. Everything built from it (validation, datasheet, annexure) sees eligible
     instruments only.
     """
     index = build_index(df)
@@ -265,14 +274,16 @@ def _why(index: Index, tag: str, instrument_type: str) -> str:
         return NOT_IN_IODB
     if not is_real_tag(tag):
         return "it is a placeholder, not a tag number"
-    if all(io == "SOFT" for _, io in rows):
+    if all(io == "SOFT" for _, io, _d in rows):
         return "SOFT signal - a software signal is not a physical instrument"
     wanted = type_key(instrument_type) if instrument_type else ""
-    if wanted and not any(k == wanted for k, _ in rows):
-        other = next((index.groups[k].label for k, _ in rows if k in index.groups), "")
+    if wanted and not any(k == wanted for k, _, _d in rows):
+        other = next((index.groups[k].label for k, _, _d in rows if k in index.groups), "")
         return f"it is not of the instrument type '{instrument_type}'" + (f" (the IODB type is '{other}')" if other else "")
-    for k, io in rows:
+    for k, io, _d in rows:
         g = index.groups.get(k)
+        if g is not None and (not wanted or k == wanted) and tag in g.deleted:
+            return "it is DELETED in the IODB"
         if g is None or (wanted and k != wanted) or io == "SOFT":
             continue
         if not g.can_have_datasheet:

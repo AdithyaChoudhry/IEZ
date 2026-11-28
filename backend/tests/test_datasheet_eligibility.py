@@ -61,7 +61,7 @@ def test_seven_records_are_two_physical_transmitters():
     res = DL.analyze_iodb(data)
     g = res["groups"][0]
     assert (g["tag_count"], g["tags"]) == (2, ["LIT-101", "LIT-102"])
-    assert g["diagnostics"] == {"records": 7, "soft_excluded": 5, "not_applicable_excluded": 0, "no_tag_excluded": 0,
+    assert g["diagnostics"] == {"records": 7, "soft_excluded": 5, "deleted_excluded": 0, "not_applicable_excluded": 0, "no_tag_excluded": 0,
                                 "not_applicable_by_io": {}, "duplicates_excluded": 0, "eligible": 2}
     assert res["summary"]["soft_excluded"] == 5 and res["summary"]["eligible"] == 2
     assert get_iodb_tags(data, NCR) == (["LIT-101", "LIT-102"], None)                 # the older tag endpoint obeys the same rule
@@ -167,15 +167,43 @@ def test_one_instrument_per_tag_and_prefixes_are_significant():
     assert g["diagnostics"]["duplicates_excluded"] == 2 and g["diagnostics"]["no_tag_excluded"] == 2 and g["duplicates"] == ["100-LIT-010"]
 
 
-def test_conflicting_types_and_deleted_rows_are_reported_not_chosen_silently():
+def test_conflicting_types_are_reported_and_a_current_row_wins_over_a_deleted_one():
     data = iodb([("FIT-1", "FLOW TRANSMITTER - MAGNETIC", "AI"), ("FIT-1", "FLOW TRANSMITTER - ULTRASONIC", "AI"),
-                 ("LIT-1", NCR, "AI", "OLD TANK", "DELETED IN REV 1"), ("LIT-1", NCR, "AI", "NEW TANK", ""),
-                 ("LIT-2", NCR, "AI", "T2", "deleted")])
+                 ("LIT-1", NCR, "AI", "OLD TANK", "DELETED IN REV 1"), ("LIT-1", NCR, "AI", "NEW TANK", "")])
     by = groups(data)
     assert any("also listed" in c["reason"] for c in by["FLOW TRANSMITTER - MAGNETIC"]["conflicts"])
-    assert by[NCR]["deleted_tags"] == ["LIT-2"] and any("DELETED row and a current row" in c["reason"] for c in by[NCR]["conflicts"])
+    assert by[NCR]["tags"] == ["LIT-1"] and by[NCR]["deleted_tags"] == []
+    assert any("DELETED row and a current row" in c["reason"] for c in by[NCR]["conflicts"])
     used = DE.eligible_frame(_load_iodb_df(data)[0], NCR)
-    assert used[used["TAG NO"] == "LIT-1"]["SERVICE"].tolist()[0] == "NEW TANK"                  # the current row feeds the annexure
+    assert used["SERVICE"].tolist() == ["NEW TANK"]                                       # only the current row feeds the annexure
+
+
+@pytest.mark.parametrize("status", ["DELETED", "deleted", "Deleted in Rev 1", " DELETED IN REV 3 "])
+def test_deleted_instruments_are_not_listed_counted_or_accepted(status):
+    data = iodb([("LIT-1", NCR, "AI", "T1", ""), ("LIT-2", NCR, "AI", "T2", status), ("LIT-3", NCR, "AI", "T3", "NEWLY ADDED"),
+                 ("LAH-2", NCR, "SOFT", "T2", status)])
+    g = groups(data)[NCR]
+    assert g["tags"] == ["LIT-1", "LIT-3"] and g["deleted_tags"] == ["LIT-2"]
+    d = g["diagnostics"]
+    assert (d["records"], d["soft_excluded"], d["deleted_excluded"], d["eligible"]) == (4, 1, 1, 2)
+    df = _load_iodb_df(data)[0]
+    assert DE.check_selection(df, ["LIT-2"], NCR) == [{"tag": "LIT-2", "reason": "it is DELETED in the IODB"}]
+    assert get_iodb_tags(data, NCR)[0] == ["LIT-1", "LIT-3"] and len(df) == 4
+
+
+def test_a_deleted_mark_in_the_signal_column_is_deleted_and_a_type_with_only_deleted_instruments_is_not_offered():
+    res = DL.analyze_iodb(iodb([("PT-1", "PRESSURE TRANSMITTER", "Deleted in Rev 0"), ("PG-1", "PRESSURE GAUGE", "-", "X", "DELETED")]))
+    assert res["groups"] == [] and res["summary"]["deleted_excluded"] == 2
+    assert sorted(t for x in res["excluded_types"] for t in x["deleted_tags"]) == ["PG-1", "PT-1"]
+
+
+def test_api_refuses_a_deleted_instrument_even_when_approved(api, db):
+    data = iodb([("DPT-101", "DP TRANSMITTER", "AI", "A", ""), ("DPT-102", "DP TRANSMITTER", "AI", "B", "DELETED IN REV 2")])
+    tags = ["DPT-101", "DPT-102"]
+    f = form(approval(db, tags=tags), tags=tags)
+    f["files"] = {"iodb_file": ("iodb.xlsx", data)}
+    r = api.post("/api/sop-datasheet/generate", **f)
+    assert r.status_code == 422 and "DPT-102: it is DELETED" in r.json()["detail"] and "DPT-101:" not in r.json()["detail"]
 
 
 def test_a_type_with_only_soft_records_is_not_offered():

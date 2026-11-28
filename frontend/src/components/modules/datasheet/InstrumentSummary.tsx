@@ -3,7 +3,7 @@
  * The counts come from the server (utils/datasheet_eligibility), which applies the same rule at generation.
  */
 export interface InstrumentDiagnostics {
-  records: number; soft_excluded: number; not_applicable_excluded: number; not_applicable_by_io: Record<string, number>;
+  records: number; soft_excluded: number; deleted_excluded: number; not_applicable_excluded: number; not_applicable_by_io: Record<string, number>;
   no_tag_excluded: number; duplicates_excluded: number; eligible: number;
 }
 export interface TagNote { tag: string; reason: string }
@@ -15,6 +15,7 @@ export default function InstrumentSummary({ diagnostics: d, conflicts, deletedTa
   const rows: [string, string | number][] = [
     ['Associated IODB records', d.records],
     ['SOFT records excluded', d.soft_excluded],
+    ['DELETED records excluded', d.deleted_excluded],
     ['Non-applicable I/O types', d.not_applicable_excluded ? `${d.not_applicable_excluded} (${other})` : 0],
     ...(d.no_tag_excluded ? [['Records without a tag number', d.no_tag_excluded] as [string, number]] : []),
     ['Duplicate records excluded', d.duplicates_excluded],
@@ -30,9 +31,10 @@ export default function InstrumentSummary({ diagnostics: d, conflicts, deletedTa
           </div>))}
       </dl>
       {deletedTags.length > 0 && (
-        <p className="mt-1.5" style={{ color: 'var(--gold)' }}>
-          {deletedTags.length} eligible tag(s) have STATUS "DELETED" in the IODB. They are marked in the tag list: check before selecting them.
-        </p>)}
+        <details className="mt-1.5" style={{ color: 'var(--gold)' }}>
+          <summary className="cursor-pointer">{deletedTags.length} tag(s) not listed because they are DELETED in the IODB</summary>
+          <p className="mt-1 font-mono max-h-32 overflow-y-auto">{deletedTags.join(', ')}</p>
+        </details>)}
       {conflicts.length > 0 && (
         <details className="mt-1.5" style={{ color: 'var(--gold)' }}>
           <summary className="cursor-pointer">{conflicts.length} tag(s) to review in the IODB</summary>

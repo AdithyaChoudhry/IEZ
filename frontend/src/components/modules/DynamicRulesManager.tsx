@@ -2,7 +2,7 @@
  * Dynamic Rules Manager Component
  * CRUD operations for user-defined validation rules + predefined rules display
  */
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, Edit2, Save, X, Loader2, Shield } from 'lucide-react';
 import api from '@/services/api';
 
@@ -43,10 +43,12 @@ const OPERATOR_LABELS: Record<string, string> = {
 };
 const LOGICAL_OPERATORS = ['AND', 'OR'];
 
-export default function DynamicRulesManager() {
+/** `addRequest`: a number that grows every time the page's "Add Dynamic Rule" button is pressed - it opens a blank rule form. */
+export default function DynamicRulesManager({ addRequest = 0 }: { addRequest?: number }) {
   const [rules, setRules] = useState<DynamicRule[]>([]);
   const [predefinedRules, setPredefinedRules] = useState<PredefinedRule[]>([]);
-  const [showPredefined, setShowPredefined] = useState(true);
+  const [showPredefined, setShowPredefined] = useState(false);   // closed, so the custom rules and "Add Rule" are in view
+  const formRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -64,6 +66,14 @@ export default function DynamicRulesManager() {
     loadRules();
     loadPredefinedRules();
   }, []);
+
+  useEffect(() => {
+    if (addRequest > 0) { resetForm(); setShowAddForm(true); }
+  }, [addRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {                                              // the opened form (new or edited rule) is brought into view
+    if (showAddForm && !loading) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [showAddForm, editing, loading, addRequest]);
 
   const loadRules = async () => {
     try {
@@ -111,7 +121,7 @@ export default function DynamicRulesManager() {
   const handleSubmit = async () => {
     try {
       if (editing) {
-        await api.put(`/api/validator/rules/${editing}`, formData);
+        await api.put(`/validator/rules/${editing}`, formData);
       } else {
         await api.post('/validator/rules', formData);
       }
@@ -126,7 +136,7 @@ export default function DynamicRulesManager() {
     if (!confirm('Are you sure you want to delete this rule?')) return;
     
     try {
-      await api.delete(`/api/validator/rules/${id}`);
+      await api.delete(`/validator/rules/${id}`);
       await loadRules();
     } catch (error: any) {
       alert(error.response?.data?.detail || 'Failed to delete rule');
@@ -135,7 +145,7 @@ export default function DynamicRulesManager() {
 
   const handleToggle = async (id: string) => {
     try {
-      await api.patch(`/api/validator/rules/${id}/toggle`);
+      await api.patch(`/validator/rules/${id}/toggle`);
       await loadRules();
     } catch (error: any) {
       alert(error.response?.data?.detail || 'Failed to toggle rule');
@@ -264,6 +274,7 @@ export default function DynamicRulesManager() {
                       type="checkbox"
                       checked={rule.is_active}
                       onChange={() => handleToggle(rule.id)}
+                      aria-label={`Rule ${rule.name} is on`}
                       className="sr-only peer"
                     />
                     <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-600"></div>
@@ -271,6 +282,7 @@ export default function DynamicRulesManager() {
                   
                   <button
                     onClick={() => startEdit(rule)}
+                    aria-label={`Edit rule ${rule.name}`} title="Edit rule"
                     className="p-2 text-blue-600 hover:bg-blue-50 rounded"
                   >
                     <Edit2 className="w-4 h-4" />
@@ -278,6 +290,7 @@ export default function DynamicRulesManager() {
                   
                   <button
                     onClick={() => handleDelete(rule.id)}
+                    aria-label={`Delete rule ${rule.name}`} title="Delete rule"
                     className="p-2 text-red-600 hover:bg-red-50 rounded"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -291,7 +304,7 @@ export default function DynamicRulesManager() {
 
       {/* Add/Edit Form */}
       {showAddForm && (
-        <div className="border border-primary-300 rounded-lg p-6 bg-primary-50">
+        <div ref={formRef} className="border border-primary-300 rounded-lg p-6 bg-primary-50" data-testid="rule-form">
           <h4 className="font-semibold text-gray-800 mb-4">
             {editing ? 'Edit Rule' : 'Add New Rule'}
           </h4>

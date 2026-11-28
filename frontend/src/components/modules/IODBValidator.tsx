@@ -8,7 +8,8 @@ import {
   FileText,
   Download,
   FileCheck,
-  Settings
+  Settings,
+  Plus
 } from 'lucide-react';
 import api from '@/services/api';
 import DynamicRulesManager from './DynamicRulesManager';
@@ -69,6 +70,7 @@ function IODBValidation() {
   const [result, setResult] = useState<ValidationResult | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [showRulesManager, setShowRulesManager] = useState(false);
+  const [addRuleRequest, setAddRuleRequest] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   // validation rule profile: the protected iEZ default, or a custom profile of the current project
@@ -202,7 +204,7 @@ function IODBValidation() {
       {/* Rules Manager Toggle */}
       <Card className="bg-blue-50 border-blue-200">
         <button
-          onClick={() => setShowRulesManager(!showRulesManager)}
+          onClick={() => { setShowRulesManager(!showRulesManager); setAddRuleRequest(0); }}
           className="flex items-center gap-2 text-primary-700 font-medium hover:text-primary-900"
         >
           <Settings className="w-5 h-5" />
@@ -213,7 +215,7 @@ function IODBValidation() {
       {/* Dynamic Rules Manager */}
       {showRulesManager && (
         <div className="border border-gray-200 rounded-lg p-6 bg-gray-50">
-          <DynamicRulesManager />
+          <DynamicRulesManager addRequest={addRuleRequest} />
         </div>
       )}
 
@@ -279,6 +281,9 @@ function IODBValidation() {
             </label>
             <Button variant="secondary" onClick={() => setConfigure(!configure)}>
               <Settings className="w-4 h-4" />{configure ? 'Close Rule Configuration' : 'Configure Validation Rules'}
+            </Button>
+            <Button variant="secondary" onClick={() => { setShowRulesManager(true); setAddRuleRequest((n) => n + 1); }}>
+              <Plus className="w-4 h-4" />Add Dynamic Rule
             </Button>
           </div>
           {unsaved && configure && <p className="text-sm text-amber-600">Rule changes are not saved yet; validation uses the saved profile selected above.</p>}

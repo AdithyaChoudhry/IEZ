@@ -15,7 +15,7 @@ const DESC: Record<string, string> = {
   '/cable-schedule': 'Cable schedule, drum, gland and lug quantities - or the complete package from one IODB.',
   '/loop-wiring': 'Loop drawings from the I/O Assignment using the 42 approved typicals.',
   '/cover-sheet': 'Cover sheets with WABAG revision control and a connected document register.',
-  '/process-data': 'Request process data from Process Engineering for selected instrument types.',
+  '/process-data': 'Process data requisitions, consolidation of completed files and the Master Process DB.',
   '/smart-datasheet': 'AI reads tender PDFs by section and pre-fills datasheets per instrument type.',
   '/tbe': 'Compare vendor offers and generate technical bid evaluations.',
 };

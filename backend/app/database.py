@@ -141,6 +141,7 @@ def init_db():
     from .models.deliverable_cover import DeliverableCover  # noqa: F401
     from .models.loop_test import LoopTestTemplate  # noqa: F401
     from .models.validation_profile import ValidationProfile, ValidationProfileVersion  # noqa: F401
+    from .models.process_db import ProcessMaster, ProcessInstrument, ProcessValue, ProcessBatch, ProcessHistory  # noqa: F401
     Base.metadata.create_all(bind=engine)
     _seed_notification_routes()
     _seed_default_admin()

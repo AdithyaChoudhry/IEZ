@@ -4,7 +4,9 @@ Master Process DB, consolidation of completed files and IODB revisions. All IODB
 """
 import io
 import json
+import zipfile
 from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 
 import openpyxl
 import pytest
@@ -597,3 +599,87 @@ def test_uploads_are_limited_and_formulas_are_not_evaluated():
     parsed = W.read_completed(plain(["TAG NUMBER", "FLOW MAX"], [["A", "=1+1"]]), "f.xlsx", T)
     assert parsed["rows"] == [] or "FLOW MAX" not in parsed["rows"][0]["values"]
     assert any("formula" in w.lower() for w in parsed["warnings"])
+
+
+# ───────── output formatting, separate files and columns left out ─────────
+def every_cell_is_centred_and_bordered(data: bytes):
+    """Checked in the saved XML: openpyxl itself drops the styles of merged cells when it reads a file back."""
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        styles = ET.fromstring(z.read("xl/styles.xml"))
+        cells = ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall("m:sheetData/m:row/m:c", ns)
+    formats = styles.findall("m:cellXfs/m:xf", ns)
+    borders = styles.findall("m:borders/m:border", ns)
+    _, ws, _head = sheet(data)
+    assert len(cells) == ws.max_row * ws.max_column                           # no cell of the table is left unstyled
+    for cell in cells:
+        xf = formats[int(cell.get("s", 0))]
+        a = xf.find("m:alignment", ns)
+        assert a is not None and (a.get("horizontal"), a.get("vertical"), a.get("wrapText")) == ("center", "center", "1"), cell.get("r")
+        edge = borders[int(xf.get("borderId", 0))]
+        assert all(edge.find(f"m:{side}", ns).get("style") == "thin" for side in ("left", "right", "top", "bottom")), cell.get("r")
+
+
+def unzip(data: bytes) -> dict:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def test_every_cell_of_requisition_and_master_is_centred_with_all_borders(env):
+    env.sync()
+    env.consolidate([("a.xlsx", plain(["TAG NUMBER", "FLOW MAX"], [["10-FIT-001", 4]]))])
+    every_cell_is_centred_and_bordered(env.requisition({"profiles": ["ft_em"]}))
+    every_cell_is_centred_and_bordered(env.requisition({"profiles": ["ft_em", "lt_radar"], "additional": ["TANK TYPE"]}))
+    every_cell_is_centred_and_bordered(env.c.get(f"{B}/projects/P1/master/download").content)
+
+
+def test_the_title_is_visible_when_opened_and_long_text_gets_a_taller_row(env):
+    _, ws, head = sheet(env.requisition({"profiles": ["ft_em"]}, data=iodb([row("FIT-1", EM, service="LONG SERVICE TEXT " * 12)])))
+    assert "A1:E1" in {str(m) for m in ws.merged_cells.ranges}
+    assert ws.row_dimensions[4].height > 40
+
+
+def test_separate_files_one_per_instrument_type(env):
+    files = unzip(env.requisition({"profiles": ["ft_em", "lt_radar"], "output": "separate"}))
+    assert sorted(files) == ["Process_DB_Electromagnetic_Flow_Transmitter.xlsx", "Process_DB_NCR_Level_Transmitter.xlsx"]
+    for name, key, tags in (("Process_DB_Electromagnetic_Flow_Transmitter.xlsx", "ft_em", ["10-FIT-001", "20-FIT-001"]),
+                            ("Process_DB_NCR_Level_Transmitter.xlsx", "lt_radar", ["LIT-001", "LIT-002"])):
+        wb, ws, head = sheet(files[name])
+        assert wb.sheetnames == ["PROCESS_DB"] and list(head) == T.ordered([*T.standard, *T.profiles[key].fields])
+        assert list(rows_by_tag(files[name])) == tags and [ws.cell(r, 1).value for r in (4, 5)] == [1, 2]
+        every_cell_is_centred_and_bordered(files[name])
+
+
+def test_combined_and_separate_together_and_they_consolidate(env):
+    env.sync()
+    files = unzip(env.requisition({"profiles": ["ft_em", "lt_radar"], "output": "both", "tags": ["10-FIT-001", "LIT-001"]}))
+    assert sorted(files) == ["Process_DB_Electromagnetic_Flow_Transmitter.xlsx", "Process_DB_NCR_Level_Transmitter.xlsx",
+                             "Process_DB_Selected_2_Instrument_Types.xlsx"]
+    assert list(rows_by_tag(files["Process_DB_Selected_2_Instrument_Types.xlsx"])) == ["10-FIT-001", "LIT-001"]
+    done = env.consolidate([("em.xlsx", fill(files["Process_DB_Electromagnetic_Flow_Transmitter.xlsx"], {"10-FIT-001": {"FLOW MAX": 1}})),
+                            ("ncr.xlsx", fill(files["Process_DB_NCR_Level_Transmitter.xlsx"], {"LIT-001": {"TANK HEIGHT (mm)": 2}}))])
+    assert done["accepted_values"] == 2
+    one = unzip(env.requisition({"profiles": ["ft_em"], "output": "both"}))
+    assert len(one) == 2                                                      # the two names never collide
+
+
+def test_select_all_separately_covers_every_instrument_once(env):
+    files = unzip(env.requisition({"all": True, "output": "separate"}))
+    tags = [t for data in files.values() for t in rows_by_tag(data)]
+    assert sorted(tags) == sorted(ELIGIBLE)
+    rest = files["Process_DB_Instruments_Without_Profile.xlsx"]
+    assert list(rows_by_tag(rest)) == ["RT-001"] and list(sheet(rest)[2]) == T.headings
+    both = unzip(env.requisition({"all": True, "output": "both"}))
+    assert len(both) == len(files) + 1 and list(rows_by_tag(both["Process_DB_All_Instruments.xlsx"])) == ELIGIBLE
+
+
+def test_mapped_columns_can_be_left_out_but_never_the_standard_ones(env):
+    data = env.requisition({"profiles": ["ft_em"], "excluded": ["FLOW MAX", "REMARKS"]})
+    head = sheet(data)[2]
+    assert "FLOW MAX" not in head and "REMARKS" not in head and "FLOW MIN" in head and list(head)[:14] == T.standard
+    parts = unzip(env.requisition({"profiles": ["ft_em", "lt_radar"], "output": "separate", "excluded": ["PROCESS FLUID"]}))
+    assert all("PROCESS FLUID" not in sheet(d)[2] for d in parts.values())
+    assert "cannot be removed" in env.requisition({"profiles": ["ft_em"], "excluded": ["TAG NUMBER"]}, expect=400)
+    assert "Not a master" in env.requisition({"profiles": ["ft_em"], "excluded": ["INVENTED"]}, expect=400)
+    assert "combined, separate or both" in env.requisition({"profiles": ["ft_em"], "output": "pdf"}, expect=400)
+    assert list(sheet(env.requisition({"all": True, "excluded": ["FLOW MAX"]}))[2]) == T.headings

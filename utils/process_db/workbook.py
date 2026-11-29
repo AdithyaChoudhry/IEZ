@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import threading
 import zipfile
@@ -16,7 +17,7 @@ from xml.etree import ElementTree as ET
 
 import openpyxl
 from openpyxl.packaging.custom import StringProperty
-from openpyxl.styles import PatternFill, Protection
+from openpyxl.styles import Alignment, Border, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
 
 from utils import fast_style  # noqa: F401  (makes openpyxl open merged sheets quickly)
@@ -25,6 +26,9 @@ from .template import SHEET, Template, norm
 
 _IDENTITY_FILL = PatternFill("solid", fgColor="FFF2F2F2")                 # columns A-N: taken from the IODB
 _NOT_APPLICABLE_FILL = PatternFill("lightUp", fgColor="FFBFBFBF", bgColor="FFE7E6E6")
+_CENTRE = Alignment(horizontal="center", vertical="center", wrap_text=True)     # every cell of a generated workbook
+_EDGE = Side(style="thin", color="FF808080")
+_BORDER = Border(left=_EDGE, right=_EDGE, top=_EDGE, bottom=_EDGE)
 _MAX_FILE = 20 * 1024 * 1024
 _MAX_UNPACKED = 200 * 1024 * 1024
 _MAX_ROWS = 20000
@@ -57,6 +61,12 @@ def _look(cell, source) -> None:
         cell.alignment, cell.number_format, cell.protection = copy(source.alignment), source.number_format, copy(source.protection)
 
 
+def _lines(value: Any, width: float) -> int:
+    """How many lines a wrapped value needs in a column of this width (an estimate on the generous side)."""
+    room = max(1, int(width) - 2)
+    return sum(max(1, math.ceil(len(part) / room)) for part in str(value).split("\n"))
+
+
 def _put(cell, value: Any) -> None:
     if value is None or value == "":
         return
@@ -87,10 +97,12 @@ def build(t: Template, columns: list, rows: list, not_applicable: Optional[set] 
         if src.row_dimensions[r].height:
             ws.row_dimensions[r].height = src.row_dimensions[r].height
     last = len(columns)
-    for r in range(1, head - 1):                                    # title row(s) across the whole table
+    split = min(5, last)
+    for r in range(1, head - 1):                                    # centred title over A-E: on screen and on page 1 when opened
         _put(ws.cell(r, 1), src.cell(r, 1).value)
-        if last > 1:
-            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=last)
+        for first, end in ((1, split), (split + 1, last)):
+            if end > first:
+                ws.merge_cells(start_row=r, start_column=first, end_row=r, end_column=end)
     if head > 1:                                                    # group headings over the columns that are present
         start = 1
         while start <= last:
@@ -109,10 +121,12 @@ def build(t: Template, columns: list, rows: list, not_applicable: Optional[set] 
     na = not_applicable or set()
     height = src.row_dimensions[head + 1].height
     looks: dict = {}
+    sizes = [widths.get(t.column_of[name]) or 19 for name in columns]
     for i, row in enumerate(rows):
         r = head + 1 + i
         if height:
-            ws.row_dimensions[r].height = height
+            tallest = max((_lines(row[name], sizes[j]) for j, name in enumerate(columns) if row.get(name) not in (None, "")), default=1)
+            ws.row_dimensions[r].height = max(height, 15 * tallest + 4)
         for j, name in enumerate(columns, 1):
             cell = ws.cell(r, j)
             key = (j, (i, name) in na)
@@ -125,10 +139,15 @@ def build(t: Template, columns: list, rows: list, not_applicable: Optional[set] 
                     cell.protection = Protection(locked=False)          # process data is entered here
                     if key[1]:
                         cell.fill = _NOT_APPLICABLE_FILL
+                cell.alignment, cell.border = _CENTRE, _BORDER
                 looks[key] = cell._style
             else:
                 cell._style = copy(looks[key])
             _put(cell, row.get(name))
+    for r in range(1, head + 1):                                    # title, group and heading cells, merged ones included
+        for j in range(1, last + 1):
+            cell = ws.cell(r, j)
+            cell.alignment, cell.border = _CENTRE, _BORDER
     bottom = head + max(1, len(rows))
     ws.freeze_panes = src.freeze_panes or f"A{head + 1}"
     ws.auto_filter.ref = f"A{head}:{get_column_letter(last)}{bottom}"

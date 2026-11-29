@@ -4,7 +4,12 @@ import { AlertTriangle, CheckCircle2, Download } from 'lucide-react';
 import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 import Alert from '../../ui/Alert';
+import Collapsible from './Collapsible';
+import ColumnChecklist from './ColumnChecklist';
 import { Stats, downloadFile, errorText, inputClass, inputStyle, muted, strong, type Analysis, type MasterStatus, type TemplateInfo } from './shared';
+
+type Output = 'combined' | 'separate' | 'both';
+const accent = { color: 'var(--em)' };
 
 export default function RequisitionTab({ file, analysis, template, project, status }: {
   file: File | null; analysis: Analysis | null; template: TemplateInfo | null; project: string; status: MasterStatus | null;
@@ -13,9 +18,11 @@ export default function RequisitionTab({ file, analysis, template, project, stat
   const [picked, setPicked] = useState<string[]>([]);
   const [removed, setRemoved] = useState<Set<string>>(new Set());          // tags the user unticked
   const [extra, setExtra] = useState<string[]>([]);
+  const [excluded, setExcluded] = useState<string[]>([]);                  // mapped columns the user unticked
+  const [output, setOutput] = useState<Output>('combined');
+  const [columnSearch, setColumnSearch] = useState('');
   const [typeSearch, setTypeSearch] = useState('');
   const [tagSearch, setTagSearch] = useState('');
-  const [extraSearch, setExtraSearch] = useState('');
   const [existing, setExisting] = useState(false);
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -23,9 +30,9 @@ export default function RequisitionTab({ file, analysis, template, project, stat
   const [done, setDone] = useState<string[]>([]);
 
   // a new IODB (or its analysis) starts the selection again; another project cannot reuse "existing data"
-  useEffect(() => { setAll(false); setPicked([]); setRemoved(new Set()); setExtra([]); setAck(false); setError(''); setDone([]); }, [analysis?.sha256]);
+  useEffect(() => { setAll(false); setPicked([]); setRemoved(new Set()); setExtra([]); setExcluded([]); setOutput('combined'); setAck(false); setError(''); setDone([]); }, [analysis?.sha256]);
   useEffect(() => { setExisting(false); }, [project]);
-  useEffect(() => { setRemoved(new Set()); setAck(false); }, [all, picked.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setRemoved(new Set()); setExcluded([]); setAck(false); }, [all, picked.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chosen = useMemo(() => (analysis?.profiles || []).filter((p) => picked.includes(p.key)), [analysis, picked]);
   const tags = useMemo(() => chosen.flatMap((p) => p.tags), [chosen]);
@@ -40,7 +47,14 @@ export default function RequisitionTab({ file, analysis, template, project, stat
   }
   const s = analysis.summary;
   const additional = extra.filter((h) => !mapped.includes(h));
-  const processCount = all ? template.process.length : mapped.length + additional.length;
+  const included = mapped.filter((h) => !excluded.includes(h));
+  const processCount = all ? template.process.length : included.length + additional.length;
+  const shownColumns = all ? template.process : mapped;
+  // separate files are offered when more than one instrument type is selected
+  const multiple = all || picked.length > 1;
+  const mode: Output = multiple ? output : 'combined';
+  const typeFiles = all ? analysis.profiles.length + (s.without_profile > 0 ? 1 : 0)
+    : chosen.filter((p) => p.tags.some((t) => !removed.has(t))).length;
   const instruments = all ? s.eligible_instruments : selected.length;
   const ready = instruments > 0 && (all || picked.length > 0) && (!provisional.length || ack);
 
@@ -51,10 +65,11 @@ export default function RequisitionTab({ file, analysis, template, project, stat
       const form = new FormData();
       form.append('iodb_file', file);
       form.append('selection', JSON.stringify({ all, profiles: all ? [] : picked, tags: all || removed.size === 0 ? null : selected,
-        additional: all ? [] : additional, include_existing: existing, acknowledge_provisional: ack }));
+        additional: all ? [] : additional, excluded: all ? [] : excluded.filter((h) => mapped.includes(h)), output: mode,
+        include_existing: existing, acknowledge_provisional: ack }));
       form.append('project_id', project);
       const { name, info } = await downloadFile('post', '/process-db/requisition', form);
-      setDone((d) => [`${name} — ${info?.instruments} instrument(s), ${info?.columns} columns${info?.existing_values ? `, ${info.existing_values} existing value(s) included` : ''}`, ...d]);
+      setDone((d) => [`${name} — ${info?.instruments} instrument(s), ${info?.files > 1 || mode !== 'combined' ? `${info?.files} Excel file(s)` : `${info?.columns} columns`}${info?.existing_values ? `, ${info.existing_values} existing value(s) included` : ''}`, ...d]);
     } catch (e: any) { setError(errorText(e, 'The requisition could not be generated.')); }
     finally { setBusy(false); }
   };
@@ -119,22 +134,26 @@ export default function RequisitionTab({ file, analysis, template, project, stat
 
       {(all || picked.length > 0) && (
         <Card title="Step 4 — Process parameter preview">
-          <p className="text-sm" style={strong} data-testid="column-count">Standard columns: {template.standard.length} · {all ? 'All' : 'Mapped'} process columns: {all ? processCount : mapped.length}{!all && additional.length > 0 && ` · Additional: ${additional.length}`}</p>
-          <details className="text-xs mt-1">
-            <summary className="cursor-pointer underline">View selected columns</summary>
-            <p className="mt-1" style={muted}>{[...template.standard, ...(all ? template.process : template.process.filter((h) => mapped.includes(h) || additional.includes(h)))].join(' · ')}</p>
-          </details>
+          <p className="text-sm mb-3" style={strong} data-testid="column-count">Standard columns: {template.standard.length} · {all ? 'All' : 'Mapped'} process columns: {all ? processCount : mapped.length}{!all && excluded.length > 0 && ` · Left out: ${mapped.length - included.length}`}{!all && additional.length > 0 && ` · Additional: ${additional.length}`}</p>
+          <Collapsible title="View selected columns" badge={`${template.standard.length + processCount} columns`}>
+            <ColumnChecklist title="Standard columns — always included" headings={template.standard} checked={() => true} locked />
+            <div className="flex flex-wrap items-center gap-4 mt-4 mb-2">
+              <p className="text-sm font-semibold" style={strong}>{all ? 'Process columns — Select All includes every one' : 'Mapped process columns — untick to leave a column out'}</p>
+              {!all && <>
+                <button type="button" className="text-sm font-medium" style={accent} onClick={() => setExcluded([])}>Tick all</button>
+                <button type="button" className="text-sm font-medium" style={accent} onClick={() => setExcluded(mapped)}>Untick all</button>
+              </>}
+            </div>
+            <ColumnChecklist headings={shownColumns} groups={template.groups} locked={all} checked={(h) => all || !excluded.includes(h)}
+                             onToggle={(h) => setExcluded((x) => (x.includes(h) ? x.filter((y) => y !== h) : [...x, h]))} />
+          </Collapsible>
           {!all && (
-            <details className="text-xs mt-2">
-              <summary className="cursor-pointer underline">Select additional parameters ({additional.length} selected)</summary>
-              <input className={`${inputClass} mt-2 w-full max-w-sm`} style={inputStyle} placeholder="Search master columns" value={extraSearch} onChange={(e) => setExtraSearch(e.target.value)} />
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-x-4 max-h-48 overflow-auto mt-2">
-                {template.process.filter((h) => !mapped.includes(h) && h.toLowerCase().includes(extraSearch.toLowerCase())).map((h) => (
-                  <label key={h} className="flex items-center gap-2 py-0.5" style={strong}>
-                    <input type="checkbox" checked={extra.includes(h)} onChange={(e) => setExtra((x) => (e.target.checked ? [...x, h] : x.filter((y) => y !== h)))} />{h}
-                  </label>))}
-              </div>
-            </details>
+            <Collapsible title="Select additional parameters" badge={`${additional.length} selected`}>
+              <input className={`${inputClass} w-full max-w-sm mb-3`} style={inputStyle} placeholder="Search master columns" value={columnSearch} onChange={(e) => setColumnSearch(e.target.value)} />
+              <ColumnChecklist headings={template.process.filter((h) => !mapped.includes(h) && h.toLowerCase().includes(columnSearch.toLowerCase()))}
+                               groups={template.groups} checked={(h) => extra.includes(h)}
+                               onToggle={(h) => setExtra((x) => (x.includes(h) ? x.filter((y) => y !== h) : [...x, h]))} />
+            </Collapsible>
           )}
           <label className="flex items-center gap-2 text-sm mt-3" style={status?.initialised ? strong : muted}>
             <input type="checkbox" checked={existing} disabled={!status?.initialised} onChange={(e) => setExisting(e.target.checked)} />
@@ -150,6 +169,22 @@ export default function RequisitionTab({ file, analysis, template, project, stat
             <input type="checkbox" className="mt-1" checked={ack} onChange={(e) => setAck(e.target.checked)} data-testid="ack" />
             <span><AlertTriangle className="inline w-4 h-4 mr-1" />I understand that these column mappings are provisional and need engineering review: {provisional.map((p) => p.label).join(', ')}.</span>
           </label>
+        )}
+        {multiple && (
+          <fieldset className="mb-4" data-testid="output-mode">
+            <legend className="text-sm font-semibold mb-2" style={strong}>Output files</legend>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {([['combined', 'Combined', 'One Excel file holding all selected instruments'],
+                 ['separate', 'Separate', `One Excel file for each instrument type (${typeFiles}), in a ZIP`],
+                 ['both', 'Combined and separate', `The combined file and the ${typeFiles} separate files, in a ZIP`]] as const).map(([value, label, hint]) => (
+                <label key={value} className="flex items-start gap-2 rounded-xl px-3 py-2.5 cursor-pointer"
+                       style={{ border: `1px solid ${output === value ? 'var(--em)' : 'var(--b2)'}`, background: output === value ? 'var(--em-dim)' : 'var(--s1)' }}>
+                  <input type="radio" name="pdb-output" className="mt-1" aria-label={label} checked={output === value} onChange={() => setOutput(value)} />
+                  <span><span className="block text-sm font-semibold" style={strong}>{label}</span>
+                    <span className="block text-xs" style={muted}>{hint}</span></span>
+                </label>))}
+            </div>
+          </fieldset>
         )}
         <Button onClick={generate} disabled={!ready || !file} loading={busy} fullWidth>
           <Download className="w-4 h-4" />Generate Process Data Requisition{instruments > 0 && (all || picked.length > 0) ? ` (${instruments} instruments)` : ''}

@@ -1,5 +1,5 @@
 """
-cable_schedule_extra.py - MCC DI, MCC DO, VFD, MOV and LCP cable-schedule sheets.
+cable_schedule_extra.py - MCC DI, MCC DO, MCC AI-AO, VFD, MOV and LCP cable-schedule sheets.
 
     Shared IODB -> common normaliser -> per-sheet eligibility + physical grouping -> reference layout
 
@@ -46,6 +46,11 @@ SHEETS: "OrderedDict[str, dict]" = OrderedDict([
                     block_fields=("sl", "from", "cable_no", "cable_size", "end_gland_size", "end_gland_qty",
                                   "panel_gland_size", "panel_gland_qty", "length", "sigtype"),
                     cable_fields=(), by_device=False, classes=None, from_text="FROM  MCC TO PLC ", section="MCC")),
+    # analog signals of an MCC (AI and AO of a loop together): the MCC DO layout, one entry per cable, the loop cell merged
+    ("mcc_aio", dict(label="MCC AI-AO", ref="MCC-DO", hdr=(9, 10), first=11, block_end=14, io=("AI", "AO"),
+                     block_fields=("sl", "from", "cable_no", "cable_size", "end_gland_size", "end_gland_qty",
+                                   "panel_gland_size", "panel_gland_qty", "length"),
+                     cable_fields=(), by_device=False, classes=None, from_text="FROM  MCC TO PLC ", section="MCC")),
     ("vfd", dict(label="VFD", ref="VFD", hdr=(9, 10), first=11, block_end=16, io=("DI", "DO", "AI", "AO"),
                  block_fields=("sl", "from", "panel_gland_size", "panel_gland_qty", "length"),
                  cable_fields=("cable_no", "cable_size", "end_gland_size", "end_gland_qty"),
@@ -64,6 +69,7 @@ SHEETS: "OrderedDict[str, dict]" = OrderedDict([
                  from_text="FROM  LCP TO PLC ", section="LCP")),
 ])
 LABEL_TO_KEY = {v["label"]: k for k, v in SHEETS.items()}
+MCC_KEYS = ("mcc_di", "mcc_do", "mcc_aio")
 
 
 class ExtraSheetError(Exception):
@@ -233,7 +239,7 @@ def classify(rec: Rec) -> Optional[str]:
     if _VFD.search(sub) or _VFD.search(names):
         return "vfd" if io in SHEETS["vfd"]["io"] else None
     if _MCC.search(sub) or _MCC.search((rec.signal_to_from or "").upper()):
-        return {"DI": "mcc_di", "DO": "mcc_do"}.get(io)
+        return {"DI": "mcc_di", "DO": "mcc_do", "AI": "mcc_aio", "AO": "mcc_aio"}.get(io)
     return None
 
 
@@ -421,6 +427,7 @@ def availability(df) -> dict:
             reason = f"The {spec['label']} reference layout is not installed on the server."
         elif not rs:
             what = {"mcc_di": "DI signals from an MCC (SUB SYSTEM = MCC)", "mcc_do": "DO signals to an MCC (SUB SYSTEM = MCC)",
+                    "mcc_aio": "AI or AO signals of an MCC (SUB SYSTEM = MCC)",
                     "vfd": "signals of VFD-driven equipment (SUB SYSTEM = VFD)", "mov": "MOV signals (LOOP NUMBER MOV-...)",
                     "lcp": "LCP signals"}[key]
             reason = (f"LCP schedule cannot be generated because required LCP source data is unavailable: "
@@ -606,7 +613,7 @@ _NOT_A_LOOP = {"", "TBA", "TBD", "TBC", "XXXX", "N/A", "NA", "-"}
 
 def merge_consecutive_loops(ws, from_col: int, first_row: int, last_row: int, row_loops: dict) -> int:
     """
-    MCC DI / MCC DO only: vertically merge the FROM cells of consecutive signal rows that carry the same IODB loop number,
+    MCC DI / MCC DO / MCC AI-AO only: vertically merge the FROM cells of consecutive signal rows that carry the same IODB loop number,
     so each loop is shown once. Groups come from the verified loop number of each generated row (row_loops), not from the cell
     text; a group ends where the loop changes, is blank or a placeholder (TBA, TBD, XXXX ...). Rows are never reordered or
     skipped, and a loop that returns later in the sheet is a new group. Returns the number of merged groups.
@@ -795,7 +802,7 @@ def build_sheet(ref_wb, key: str, recs: list[Rec], info: dict) -> tuple[Any, dic
                             ws.cell(a, c).value = loops[run0] or None
                             for rr in range(a + 1, b + 1):
                                 ws.cell(rr, c).value = None
-                            if b > a and (key not in ("mcc_di", "mcc_do") or loops[run0].strip().upper() not in _NOT_A_LOOP):
+                            if b > a and (key not in MCC_KEYS or loops[run0].strip().upper() not in _NOT_A_LOOP):
                                 merge_block(ws, a, c, b, c)
                             _outline(ws, f"{get_column_letter(c)}{a}:{get_column_letter(c)}{b}")
                             run0 = k
@@ -812,7 +819,7 @@ def build_sheet(ref_wb, key: str, recs: list[Rec], info: dict) -> tuple[Any, dic
         r += n
 
     last = max(r - 1, first)
-    if key in ("mcc_di", "mcc_do") and fcol.get("from"):
+    if key in MCC_KEYS and fcol.get("from"):
         stats["from_merges"] = merge_consecutive_loops(ws, fcol["from"], first, r - 1, row_loops)
     # leftover reference formatting below the data
     for rr in range(r, max(ws.max_row, proto_end) + 1):
@@ -820,7 +827,7 @@ def build_sheet(ref_wb, key: str, recs: list[Rec], info: dict) -> tuple[Any, dic
             ws.cell(rr, c).value = None
     ws.print_area = f"A1:{get_column_letter(_print_last_col(ws, spec))}{last}"
     stats["rows"] = r - first
-    stats["drop_col"] = col("new_tag") if key in ("mcc_di", "mcc_do") else None
+    stats["drop_col"] = col("new_tag") if key in MCC_KEYS else None
     if key == "mov":            # two columns of the reference only repeat another column of the same row: neither is delivered
         stats["drop_col"] = [c for c in (_mov_duplicate_tag_col(snap, fcol, first),
                                          _mov_duplicate_jb_col(ws, spec, snap, fcol, first)) if c]

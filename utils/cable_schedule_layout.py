@@ -38,7 +38,7 @@ INST_REMOVE = {"loopnumber", "loopno", "pidno", "pandidno", "signalto", "iopanel
                "slot", "channelno", "terminalstripno", "terminalnocmn", "terminalnosignal", "terminalnozero"}
 INST_REMOVE_PREFIX = ("ferruleatplc",)                      # FERRULE AT PLC (+) / (-)
 EXTRA_REMOVE = {"plcto", "controldeskterminals", "signaltype"}
-EXTRA_SHEETS = ("mcc_di", "mcc_do", "vfd")
+EXTRA_SHEETS = ("mcc_di", "mcc_do", "mcc_aio", "vfd")
 
 
 def norm(v: Any) -> str:
@@ -383,9 +383,33 @@ def instrument_layout(ws, hdr_row: int = 7, first_row: int = 9, rows_per_tag: in
         nb |= main_tag_cols                                    # unchanged behaviour: the main cable tag cell stays one per entry
     new_last = len(keep)
     bounds = [(s, min(s + rows_per_tag, starts[i + 1] if i + 1 < len(starts) else s + rows_per_tag) - 1) for i, s in enumerate(starts)]
+    # MAIN CABLE LENGTH: one physical main cable (same JB, same main cable tag, consecutive entries) shows its length once, in
+    # its first row; the cell is merged down over all of that cable's entries so it reads as one length. A cable whose entries
+    # carry their own values (a length conflict) keeps them, entry by entry.
+    hdr_now = header_texts(ws, (hdr_row, hdr_row + 1), len(keep))
+    ks_now = {c: key(t) for c, t in hdr_now.items()}
+    len_col = next((c for c, t in ks_now.items() if t.startswith("maincablelength")), None)
+    mtag_col = next((c for c, t in ks_now.items() if t.startswith("maincabletag")), None)
+    jb_now = mapping.get(jb_col) if jb_col else None
+    cable_runs = []
+    if len_col and mtag_col and bounds:
+        ident = lambda s: (key(ws.cell(s, jb_now).value) if jb_now else "", key(ws.cell(s, mtag_col).value))
+        blank = lambda v: v is None or str(v).strip() == ""
+        i = 0
+        while i < len(bounds):
+            j = i
+            tag_id = ident(bounds[i][0])
+            while (j + 1 < len(bounds) and tag_id[1] and tag_id[1] not in ("tba", "na")
+                   and ident(bounds[j + 1][0]) == tag_id and bounds[j + 1][0] == bounds[j][1] + 1):
+                j += 1
+            later = [ws.cell(r, len_col).value for s, e in bounds[i + 1:j + 1] for r in range(s, e + 1)]
+            if j > i and not blank(ws.cell(bounds[i][0], len_col).value) and all(blank(v) for v in later):
+                cable_runs.append((bounds[i][0], bounds[j][1]))
+            i = j + 1
+    in_run = {r for a, b in cable_runs for r in range(a, b + 1)}
     for s, e in bounds:
         for c in range(1, new_last + 1):
-            if c in nb or e <= s:
+            if c in nb or e <= s or (c == len_col and s in in_run):
                 continue
             below = [ws.cell(s + i, c).value for i in range(1, e - s + 1)]
             if any(v not in (None, "") for v in below):
@@ -393,6 +417,12 @@ def instrument_layout(ws, hdr_row: int = 7, first_row: int = 9, rows_per_tag: in
             merge_block(ws, s, c, e, c)
             if c in main_tag_cols:
                 ws.cell(s, c).alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+    for a, b in cable_runs:
+        for m in [m for m in ws.merged_cells.ranges if m.min_col == m.max_col == len_col and m.min_row <= b and m.max_row >= a]:
+            ws.merged_cells.ranges.discard(m)                  # an entry-level merge (e.g. the template's first entry) gives way
+        merge_block(ws, a, len_col, b, len_col)
+        ws.cell(a, len_col).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    report["main_length_merges"] = len(cable_runs)
     report["columns"] = [header_texts(ws, (hdr_row, hdr_row + 1), new_last).get(c, "") for c in range(1, new_last + 1)]
     fmt = format_columns(ws, (hdr_row, hdr_row + 1), first_row, bounds[-1][1] if bounds else first_row, new_last,
                          data_rows_heights=False, header_heights=False)

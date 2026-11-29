@@ -2,7 +2,7 @@
  * Instrument Cable Schedule group: choose the sheets of the workbook.
  *
  *   [x] Instrument Cable Schedule   (existing generator, unchanged)
- *   [ ] MCC DI  [ ] MCC DO  [ ] VFD  [ ] MOV  [ ] LCP
+ *   [ ] MCC DI  [ ] MCC DO  [ ] MCC AI-AO  [ ] VFD  [ ] MOV  [ ] LCP
  *
  * Availability, counts, warnings and the row preview all come from the backend, computed from the IODB that will be
  * used for generation (nothing here is hard-coded). A sheet whose source data is missing is disabled with the reason.
@@ -13,7 +13,7 @@ import api from '@/services/api';
 import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 
-export const EXTRA_LABELS = ['MCC DI', 'MCC DO', 'VFD', 'MOV', 'LCP'] as const;
+export const EXTRA_LABELS = ['MCC DI', 'MCC DO', 'MCC AI-AO', 'VFD', 'MOV', 'LCP'] as const;
 
 /** The optional I/O Assignment and the confirmed terminal sources, added to a preview or generate request. */
 export function appendTerminals(form: FormData, t: { file: File | null; equipment: string; panel: string }) {
@@ -21,7 +21,7 @@ export function appendTerminals(form: FormData, t: { file: File | null; equipmen
   form.append('io_assignment_file', t.file);
   form.append('terminal_options', JSON.stringify({ equipment: t.equipment, panel: t.panel }));
 }
-const KEYS: Record<string, string> = { 'MCC DI': 'mcc_di', 'MCC DO': 'mcc_do', VFD: 'vfd', MOV: 'mov', LCP: 'lcp' };
+const KEYS: Record<string, string> = { 'MCC DI': 'mcc_di', 'MCC DO': 'mcc_do', 'MCC AI-AO': 'mcc_aio', VFD: 'vfd', MOV: 'mov', LCP: 'lcp' };
 
 interface Availability {
   label: string;

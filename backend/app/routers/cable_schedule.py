@@ -164,7 +164,7 @@ async def preview_jb_summary(
 
 def _composition(template_bytes: bytes, mode: str, extras: Optional[list] = None, include_schedule: bool = True) -> list[dict]:
     """Output sheets for this template + mode. The template's own Cable Schedule sheet is populated in place.
-    `extras`: keys of the MCC DI / MCC DO / VFD / MOV / LCP sheets, inserted right after the schedule sheet.
+    `extras`: keys of the MCC DI / MCC DO / MCC AI-AO / VFD / MOV / LCP sheets, inserted right after the schedule sheet.
     `include_schedule=False` (extras only): the schedule sheet is not generated and not part of the output."""
     from utils.file_handler import load_workbook_from_upload
     from utils.generators import _find_cs_sheet
@@ -266,7 +266,7 @@ async def extra_sheet_availability(
     scope_filters: str = Form(""),
     current_user: User = Depends(get_current_user),
 ):
-    """Which of MCC DI / MCC DO / VFD / MOV / LCP can be built from this IODB (counts, warnings, reasons)."""
+    """Which of MCC DI / MCC DO / MCC AI-AO / VFD / MOV / LCP can be built from this IODB (counts, warnings, reasons)."""
     from utils.cable_schedule_extra import ExtraSheetError, availability
     df = _scoped(_extra_frame(trim_empty_tail(await iodb_file.read())), scope_filters)
     try:
@@ -441,7 +441,7 @@ async def generate_cable_schedule(
                             detail="Select the Junction Box and Tag Number columns for the Instrument Cable Schedule.")
     if not include_schedule and not extras:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Select the Instrument Cable Schedule or at least one of MCC DI / MCC DO / VFD / MOV / LCP.")
+                            detail="Select the Instrument Cable Schedule or at least one of MCC DI / MCC DO / MCC AI-AO / VFD / MOV / LCP.")
     jbs = None
     if selected_jbs.strip():
         try:
@@ -503,7 +503,7 @@ async def generate_cable_schedule(
         reg_params["include_schedule"] = include_schedule
     if terminals is not None and not extras:
         extra_report["warnings"] = list(extra_report.get("warnings") or []) + [
-            "I/O Assignment: terminal details apply only to the MCC DI, MCC DO, VFD, MOV and LCP sheets; none was selected."]
+            "I/O Assignment: terminal details apply only to the MCC DI, MCC DO, MCC AI-AO, VFD, MOV and LCP sheets; none was selected."]
     if err:
         register_safe("failure", project_id=project_id, module="cable_schedule", user=current_user.username,
                       error=err, source_bytes=iodb_bytes, source_filename=iodb_file.filename or "IODB.xlsx",

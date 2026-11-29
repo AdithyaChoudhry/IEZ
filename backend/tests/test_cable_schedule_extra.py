@@ -142,9 +142,9 @@ def test_headers_are_found_by_name_not_position():
            "JUNCTION BOX TAG NO.": "JB TAG", "SIGNAL I/O TYPE": "IO TYPE NAME"}
     recs, cols = X.normalize(df_of(iodb(rename=ren)))
     assert cols["tag_no"] == "TAG NUMBER" and cols["main_cable_tag"] == "MAIN CABLE TAG" and cols["jb_tag"] == "JB TAG"
-    assert [len(v) for v in X.split_records(recs).values()] == [6, 2, 6, 6, 0]
+    assert [len(v) for v in X.split_records(recs).values()] == [6, 2, 0, 6, 6, 0]
     shuffled = df_of(iodb())[list(reversed(COLS))]
-    assert [len(v) for v in X.split_records(X.normalize(shuffled)[0]).values()] == [6, 2, 6, 6, 0]
+    assert [len(v) for v in X.split_records(X.normalize(shuffled)[0]).values()] == [6, 2, 0, 6, 6, 0]
 
 
 def test_normalising_never_modifies_the_iodb_frame():

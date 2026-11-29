@@ -63,7 +63,7 @@ export default function CableScheduleGenerator() {
   const [selectedJbs, setSelectedJbs] = useState<string[]>([]);
   const [openJb, setOpenJb] = useState<string | null>(null);
   const [result, setResult] = useState<GenerateResponse | null>(null);
-  // Instrument Cable Schedule group: the schedule (default on) + optional MCC DI / MCC DO / VFD / MOV / LCP sheets
+  // Instrument Cable Schedule group: the schedule (default on) + optional MCC DI / MCC DO / MCC AI-AO / VFD / MOV / LCP sheets
   const [view, setView] = useState<'schedule' | 'drum' | 'gland' | 'lug' | 'jb' | 'complete'>('schedule');
   const [includeSchedule, setIncludeSchedule] = useState(true);
   const [extraSheets, setExtraSheets] = useState<string[]>([]);

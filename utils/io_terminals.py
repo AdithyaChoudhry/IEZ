@@ -36,7 +36,7 @@ SPARE_STATUS = {"SPARE", "SPR", "UNALLOCATED", "NOTUSED", "FREE"}
 IO_NAMES = {"DIGITALINPUT": "DI", "DIGITALOUTPUT": "DO", "ANALOGINPUT": "AI", "ANALOGOUTPUT": "AO"}
 EQUIPMENT_SOURCES = {"device": ("dev_tb", "dev_t1", "dev_t2"), "ts": ("ts", "ts1", "ts2")}
 PANEL_SOURCES = ("none", "ts")
-SHEETS_WITH_MTB = {"mcc_di", "mcc_do", "vfd", "lcp"}
+SHEETS_WITH_MTB = {"mcc_di", "mcc_do", "mcc_aio", "vfd", "lcp"}
 SHEETS_WITH_PANEL = {"mov"}                                  # the only sheet with panel-side terminal columns
 DESTINATIONS = {"end_mtb": ("MTB No", "equipment-side terminal block"), "end_pos": ("Positive Core", "equipment side (+)"),
                 "end_neg": ("Negative Core", "equipment side (-)"),

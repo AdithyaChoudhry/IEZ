@@ -36,7 +36,8 @@ TEMPLATE_PATH = (Path(__file__).resolve().parent.parent / "backend" / "app" / "t
                  / "Cable_Schedule_Standard_Header_V3.xlsx")
 HEADER_ROWS = 6
 SHEET_OF = {"INST": "Cable Schedule -INST", "MCC DI": "MCC DI", "MCC DO": "MCC DO", "VFD": "VFD", "MOV": "MOV", "SUMMARY": "CABLE SUMMARY"}
-TITLE_OF = {"LCP": "LCP CABLE SCHEDULE"}                         # sheets the approved header has no worksheet for
+TITLE_OF = {"LCP": "LCP CABLE SCHEDULE", "MCC AI-AO": "MCC AI-AO CABLE SCHEDULE"}   # sheets the approved header has no worksheet for
+HEADER_LIKE = {"MCC AI-AO": "MCC DO"}          # same table as MCC DO: its approved header, with the sheet's own title
 _LABEL = re.compile(r"^\s*(PROJECT|CLIENT|DOCUMENT NO\.|PMC|DATE|LOCATION|REVISION)\s*:", re.I)
 _FIELD_OF = {"PROJECT": "project", "CLIENT": "client", "DOCUMENT NO.": "doc_no", "PMC": "pmc", "DATE": "date", "LOCATION": "location",
              "REVISION": "revision"}
@@ -268,6 +269,8 @@ def apply_header(ws, kind: str, values: dict, master: Master, last_col: int) -> 
     unresolved = [LABELS[k] for k in KEYS if is_unresolved(values.get(k))]
     if unresolved:
         raise HeaderError(f"{ws.title}: the header cannot be written - unresolved: {', '.join(unresolved)}.")
+    own_title = TITLE_OF.get(kind) if kind in HEADER_LIKE else None
+    kind = HEADER_LIKE.get(kind, kind)
     tname = _pick_template_sheet(kind, last_col, layouts)
     lay, tws = layouts[tname], tpl_wb[tname]
     exact = lay.last_col == last_col                                    # the approved cells / merges fit the table width: copy them verbatim
@@ -340,7 +343,7 @@ def apply_header(ws, kind: str, values: dict, master: Master, last_col: int) -> 
     for k, (r, c, label) in anchors.items():
         ws.cell(r, c).value = _text(label, str(values[k]).strip())
     ws.cell(*company).value = tws.cell(1, lay.company_col).value
-    ws.cell(6, 1).value = (layouts[SHEET_OF[kind]].title if kind in SHEET_OF else TITLE_OF.get(kind, f"{kind} CABLE SCHEDULE"))
+    ws.cell(6, 1).value = own_title or (layouts[SHEET_OF[kind]].title if kind in SHEET_OF else TITLE_OF.get(kind, f"{kind} CABLE SCHEDULE"))
 
     # summary: its four columns keep the approved widths (the address and the document number must fit)
     if kind == "SUMMARY":

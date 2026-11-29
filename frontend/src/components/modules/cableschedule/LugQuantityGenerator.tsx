@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Info, Loader2 } from 'lucide-react';
 import api from '@/services/api';
+import { processing } from '@/services/processing';
 import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 import Alert from '../../ui/Alert';
@@ -131,7 +132,7 @@ export default function LugQuantityGenerator() {
     setBusy(false); setStarted(null);
     if (msg) setError(msg);
   };
-  const cancel = () => { cancelled.current = true; finish('Generation cancelled. The page no longer waits for it.'); };
+  const cancel = () => { cancelled.current = true; processing.cancel(window.location.pathname); finish('Generation cancelled. The page no longer waits for it.'); };
   const run = async (ov: Record<string, Row> = overrides, od: Record<string, Row> = odData) => {
     if (source === 'iodb') {
       pend.current = { ov, od }; setRes(null);

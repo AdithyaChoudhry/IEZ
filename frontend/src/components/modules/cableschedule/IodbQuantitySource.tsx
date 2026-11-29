@@ -9,6 +9,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileText, Loader2, Package, Upload } from 'lucide-react';
 import api from '@/services/api';
+import { processing } from '@/services/processing';
 import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 import FileUploadCard from '../../ui/FileUploadCard';
@@ -65,7 +66,7 @@ const IodbQuantitySource = forwardRef<IodbSourceHandle, Props>(function IodbQuan
     setBusy(false); setStarted(null);
     if (msg) p.current.setError(msg);
   };
-  const cancel = () => { cancelled.current = true; stop('Generation cancelled. The page no longer waits for it.'); };
+  const cancel = () => { cancelled.current = true; processing.cancel(window.location.pathname); stop('Generation cancelled. The page no longer waits for it.'); };
 
   const run = async (reuse = false) => {
     const cur = p.current;

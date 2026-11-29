@@ -5,6 +5,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import type { TokenResponse } from '@/types';
 import { getCurrentProject } from './projectContext';
 import { uploadProgress } from './uploadProgress';
+import { isWork, pollKey, processing } from './processing';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -24,7 +25,7 @@ const REGISTERED_GENERATE_URLS = [
   '/process-data/generate',
 ];
 
-type Tracked = InternalAxiosRequestConfig & { progressId?: string };
+type Tracked = InternalAxiosRequestConfig & { progressId?: string; operationId?: string; _retry?: boolean };
 
 const carriesFile = (data: unknown) => data instanceof FormData && Array.from(data.values()).some((v) => v instanceof Blob);
 
@@ -47,6 +48,34 @@ function settleProgress(config: Tracked | undefined, data?: unknown) {
   }
 }
 
+// iEZ Insights: which operations are running. It only observes requests and responses.
+function trackOperation(config: Tracked) {
+  const method = (config.method || '').toLowerCase();
+  const url = config.url || '';
+  const poll = pollKey(method, url);
+  if (poll) { processing.polling(poll); return; }
+  if (!isWork(method, url)) return;
+  // a request retried after a token refresh continues the same operation
+  const id = config.operationId || processing.begin(url, window.location.pathname);
+  config.operationId = id;
+  const own = config.onUploadProgress;
+  config.onUploadProgress = (e) => { processing.upload(id, e.loaded, e.total); own?.(e); };
+}
+
+function settleOperation(config: Tracked | undefined, outcome: { data?: unknown; error?: AxiosError }) {
+  if (!config) return;
+  const method = (config.method || '').toLowerCase();
+  const poll = pollKey(method, config.url || '');
+  const { error } = outcome;
+  if (poll) {
+    if (error) processing.pollFailed(poll, error.response?.status, axios.isCancel(error));
+    else processing.polled(poll, outcome.data);
+  } else if (config.operationId) {
+    if (error) processing.end(config.operationId);
+    else processing.answered(config.operationId, config.url || '', outcome.data);
+  }
+}
+
 // Request interceptor to add auth token
 api.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
@@ -64,6 +93,7 @@ api.interceptors.request.use(
       }
     }
     trackProgress(config);
+    trackOperation(config);
     return config;
   },
   (error) => Promise.reject(error)
@@ -73,11 +103,15 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => {
     settleProgress(response.config, response.data);
+    settleOperation(response.config, { data: response.data });
     return response;
   },
   async (error: AxiosError) => {
     settleProgress(error.config);
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as Tracked;
+    // an expired sign-in is retried below: the operation is not over yet
+    const retrying = error.response?.status === 401 && originalRequest && !originalRequest._retry;
+    if (!retrying) settleOperation(error.config, { error });
 
     // If error is 401 and we haven't tried to refresh yet
     if (error.response?.status === 401 && !originalRequest._retry) {
@@ -110,6 +144,7 @@ api.interceptors.response.use(
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
         window.location.href = '/login';
+        settleOperation(originalRequest, { error });
         return Promise.reject(refreshError);
       }
     }

@@ -1,0 +1,106 @@
+/* iEZ Insights. Only transform, opacity and SVG dash offsets are animated; colours come from the application theme. */
+.iz-insights { --iz-tech: #0f7c90; position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none;
+  overflow: hidden; animation: iz-in .35s var(--ease) both; }
+[data-theme='dark'] .iz-insights { --iz-tech: #4fc3d6; }
+.iz-veil { position: absolute; inset: 0; background: color-mix(in srgb, var(--s0) 90%, transparent); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
+.iz-stage { position: relative; width: min(1120px, 100vw); height: min(720px, 100dvh); display: grid; place-items: center; }
+
+/* ── the card ── */
+.iz-card { position: relative; z-index: 2; pointer-events: auto; width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto;
+  padding: 22px 28px 16px; border-radius: 22px; background: var(--s2); color: var(--t0); border: 1px solid var(--b2); box-shadow: var(--shadow-3);
+  animation: iz-rise .6s .12s var(--out) both; }
+.iz-card::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 1px var(--em-dim), 0 0 38px -6px var(--em-glow); animation: iz-glow 5s ease-in-out infinite; }
+.iz-top { display: flex; align-items: center; justify-content: space-between; }
+.iz-brand { display: inline-flex; align-items: center; gap: 8px; font: 600 11px/1 var(--font-mono); letter-spacing: .22em; color: var(--em-lt); }
+.iz-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--em); animation: iz-beat 2.4s ease-in-out infinite; }
+.iz-close { display: grid; place-items: center; width: 30px; height: 30px; margin-right: -8px; border-radius: 9px; color: var(--t1); }
+.iz-close:hover { background: var(--s3); color: var(--t0); }
+.iz-heading { margin-top: 12px; font: 600 23px/1.25 var(--font-display); letter-spacing: -.02em; }
+.iz-sub { margin-top: 2px; font-size: 12.5px; color: var(--t1); }
+.iz-fact { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--b1); animation: iz-in .35s ease both; }
+.iz-category { display: inline-block; padding: 4px 10px; border-radius: 99px; background: var(--em-dim); color: var(--em-lt);
+  font: 600 10.5px/1.5 var(--font-mono); letter-spacing: .08em; }
+.iz-title { margin-top: 10px; font: 600 16px/1.35 var(--font-display); }
+.iz-text { margin-top: 8px; font-size: 16px; line-height: 1.65; }
+.iz-word { display: inline-block; animation: iz-word .55s var(--out) both; animation-delay: var(--d); }
+.iz-reference { margin-top: 12px; font-size: 12px; color: var(--t1); animation: iz-in .6s .9s ease both; }
+.iz-basis { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--b2); font-size: 10.5px; }
+
+/* ── progress ── */
+.iz-progress { margin-top: 16px; }
+.iz-status { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; font-weight: 600; margin-bottom: 7px; }
+.iz-status span:last-child { color: var(--t1); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.iz-bar { position: relative; height: 7px; border-radius: 99px; overflow: hidden; background: var(--s4); }
+.iz-bar-real { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--em); transition: width .25s ease; }
+.iz-bar-flow { position: absolute; top: 0; bottom: 0; left: 0; width: 42%; border-radius: 99px;
+  background: linear-gradient(90deg, transparent, var(--em) 55%, var(--em-lt)); animation: iz-flow 1.5s cubic-bezier(.45,.05,.35,.95) infinite; }
+.iz-stage-text { margin-top: 6px; font-size: 11.5px; color: var(--t1); }
+.iz-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font: 500 11px/1 var(--font-mono); color: var(--t2); }
+.iz-next { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 10px; border: 1px solid var(--b2);
+  font: 600 12.5px/1 var(--font-text); color: var(--t0); transition: border-color .2s, color .2s, transform .2s; }
+.iz-next:hover { border-color: var(--em); color: var(--em-lt); transform: translateX(2px); }
+.iz-note { margin-top: 10px; font-size: 10.5px; line-height: 1.4; color: var(--t2); text-align: center; }
+
+/* ── knowledge cloud (always behind the card) ── */
+.iz-cloud { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.iz-grid { position: absolute; inset: 0; opacity: .6;
+  background-image: linear-gradient(var(--b1) 1px, transparent 1px), linear-gradient(90deg, var(--b1) 1px, transparent 1px); background-size: 34px 34px;
+  -webkit-mask-image: radial-gradient(closest-side, #000 45%, transparent); mask-image: radial-gradient(closest-side, #000 45%, transparent);
+  animation: iz-breathe 9s ease-in-out infinite; }
+.iz-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: iz-in .8s .35s ease both; }
+.iz-links path { fill: none; }
+.iz-link { stroke: var(--b3); stroke-width: 1; opacity: .7; }
+.iz-pulse { stroke: var(--iz-tech); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 9 91;
+  animation: iz-travel 4.8s linear infinite; animation-delay: calc(var(--i) * -.7s); }
+.iz-symbol { position: absolute; transform: translate(-50%, -50%); animation: iz-emerge .7s var(--out) both; animation-delay: calc(var(--i) * 55ms + 80ms); }
+.iz-float { padding: 4px; border-radius: 14px; background: var(--s0); animation: iz-float 9s ease-in-out infinite; animation-delay: calc(var(--i) * -1.3s); }
+.iz-float svg { display: block; fill: none; stroke: var(--t1); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
+.iz-float text { fill: var(--t0); stroke: none; font: 600 15px var(--font-mono); text-anchor: middle; }
+.iz-symbol:nth-of-type(odd) .iz-float svg { stroke: var(--iz-tech); }
+.iz-float .iz-wave { stroke: var(--em); stroke-dasharray: 60 14; animation: iz-travel 7s linear infinite; }
+.iz-particle { position: absolute; width: 4px; height: 4px; border-radius: 99px; background: var(--iz-tech); opacity: .35;
+  animation: iz-drift 11s ease-in-out infinite; animation-delay: calc(var(--i) * -.9s); }
+.iz-particle:nth-of-type(3n) { background: var(--em); }
+
+/* leaving: quick, and nothing underneath has to wait for it */
+.iz-leaving { animation: iz-out .2s ease forwards; }
+.iz-leaving, .iz-leaving * { pointer-events: none !important; }
+
+/* the corner progress bar hands over to the card while it is open */
+body[data-insights='open'] [data-testid='upload-progress'] { display: none; }
+
+@keyframes iz-in      { from { opacity: 0; } }
+@keyframes iz-out     { to { opacity: 0; } }
+@keyframes iz-rise    { from { opacity: 0; transform: translateY(26px) scale(.975); } }
+@keyframes iz-word    { from { opacity: 0; transform: translateY(.45em); filter: blur(6px); } }
+@keyframes iz-emerge  { from { opacity: 0; transform: translate(-50%, -50%) scale(.6); } }
+@keyframes iz-float   { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(3px, -9px, 0); } }
+@keyframes iz-drift   { 0%, 100% { transform: translate3d(0, 0, 0); opacity: .12; } 50% { transform: translate3d(14px, -22px, 0); opacity: .55; } }
+@keyframes iz-travel  { to { stroke-dashoffset: -100; } }
+@keyframes iz-flow    { from { transform: translateX(-100%); } to { transform: translateX(240%); } }
+@keyframes iz-glow    { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@keyframes iz-beat    { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.65); opacity: .55; } }
+@keyframes iz-breathe { 0%, 100% { opacity: .35; } 50% { opacity: .75; } }
+
+/* tablet: fewer symbols; phone: a compact card with only the grid and particles */
+@media (max-width: 1000px) {
+  .iz-links, .iz-symbol:nth-of-type(n) { display: none; }
+  .iz-symbol:nth-of-type(-n+4) { display: block; }
+  .iz-symbol:nth-of-type(1) { top: 4% !important; } .iz-symbol:nth-of-type(2) { top: 4% !important; }
+}
+@media (max-width: 640px) {
+  .iz-insights { place-items: end center; }
+  .iz-stage { height: 100dvh; align-items: end; padding-bottom: 10px; }
+  .iz-symbol:nth-of-type(n) { display: none; }
+  .iz-card { max-height: 84dvh; padding: 16px 16px 12px; border-radius: 18px; }
+  .iz-heading { font-size: 19px; margin-top: 8px; }
+  .iz-text { font-size: 14.5px; line-height: 1.55; }
+  .iz-fact { margin-top: 10px; padding-top: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iz-insights, .iz-insights * , .iz-card::before { animation: none !important; transition: none !important; }
+  .iz-pulse { display: none; }
+  .iz-bar-flow { width: 100%; background: repeating-linear-gradient(135deg, var(--em) 0 8px, var(--em-dim) 8px 16px); }
+}

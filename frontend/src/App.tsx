@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import UploadProgressBar from './components/ui/UploadProgressBar';
+import IEZInsights from './components/insights/IEZInsights';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SharedIodbProvider } from './context/SharedIodbContext';
@@ -158,6 +159,7 @@ export default function App() {
               <SharedIodbProvider>
                 <AppRoutes />
                 <UploadProgressBar />
+                <IEZInsights />
               </SharedIodbProvider>
             </AuthProvider>
           </BrowserRouter>

@@ -92,17 +92,18 @@ def test_each_template_loads_and_generates(tid):
     out, name, err, failed = DL.generate(tid, iodb_for(tid, n), tags_for(tid, n), {}, None, HEADER)
     assert err is None and not failed and name.endswith("_CONSOLIDATED_DATASHEET.xlsx")
     wb = openpyxl.load_workbook(io.BytesIO(out))
-    expected = [roles[r] for r in ("cover", "index", "main", "annexure", "annexure2") if roles.get(r)]
+    expected = [roles[r] for r in ("cover", "main", "annexure", "annexure2") if roles.get(r)]
     if tid == LEGACY:
         expected = [roles["main"], "ANNEXURE-I"]
-    assert wb.sheetnames == expected                                    # guide + checklist are not part of the document
+    assert wb.sheetnames == expected                                    # index, guide + checklist are not part of the document
     ws = wb[roles["main"]]
     tag_row = next(f.spec for f in fields if f.scope == "tag")
     assert ws.cell(tag_row.row + 1, tag_row.value_cols[0] + 1).value == "REFER ANNEXURE-I"
     ann = wb[roles.get("annexure") or "ANNEXURE-I"]
     found = {c.value for row in ann.iter_rows() for c in row}
     assert set(tags_for(tid, n)) <= found
-    assert pics(out) >= pics(master)                                      # logos kept
+    source = openpyxl.load_workbook(io.BytesIO(master))
+    assert pics(out) >= 1 and all(len(wb[n]._images) >= len(source[n]._images) for n in expected if n in source.sheetnames)  # logos kept
     assert hashlib.sha256((LIB / DL.entry(tid)["file"]).read_bytes()).hexdigest() == digest   # master untouched
 
 
@@ -468,7 +469,7 @@ def test_api_approval_gate_for_library_templates(api, db):
     out = next(f for f in fields if f.spec.label == "Output")
     assert wb["DPT"].cell(out.spec.row + 1, out.spec.value_cols[0] + 1).value == "APPROVED OUTPUT"     # not the browser value
     assert "GAIL (INDIA) LTD" in {c.value for row in wb["COVER SHEET"].iter_rows() for c in row}       # approved header
-    assert str(wb["DPT"]["B5"].value).startswith("='COVER SHEET'!")                                     # main header reads it
+    assert wb["DPT"]["B5"].value == "GAIL (INDIA) LTD" and "INDEX" not in wb.sheetnames                 # main header shows it
     ap = next(f for f in fields if f.spec.label == "Make")
     assert wb["DPT"].cell(ap.spec.row + 1, ap.spec.value_cols[0] + 1).value is None
 

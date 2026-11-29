@@ -343,9 +343,11 @@ def prepare_for_print(workbook: bytes) -> bytes:
     return restore_template_fidelity(buf.getvalue(), workbook, wb.sheetnames)
 
 
-def to_pdf(workbook: bytes, draft: bool = False, timeout: int = 240) -> bytes:
-    """The final workbook as a PDF: every visible sheet in order, printed readably (see prepare_for_print)."""
-    workbook = prepare_for_print(workbook)
+def to_pdf(workbook: bytes, draft: bool = False, timeout: int = 240, prepare: bool = True) -> bytes:
+    """The final workbook as a PDF: every visible sheet in order, printed readably (see prepare_for_print).
+    `prepare=False`: the workbook already carries its own print layout (finished datasheets)."""
+    if prepare:
+        workbook = prepare_for_print(workbook)
     exe = soffice()
     if not exe:
         raise PdfUnavailable("PDF conversion is not available on this server: LibreOffice is not installed.")
@@ -368,14 +370,14 @@ def to_pdf(workbook: bytes, draft: bool = False, timeout: int = 240) -> bytes:
     return watermark(data, DRAFT_TEXT) if draft else data
 
 
-def to_pdf_zip(package: bytes, draft: bool = False) -> bytes:
+def to_pdf_zip(package: bytes, draft: bool = False, prepare: bool = True) -> bytes:
     """A .zip of workbooks -> a .zip of the matching PDFs."""
     src = zipfile.ZipFile(io.BytesIO(package))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as out:
         for info in src.infolist():
             if info.filename.lower().endswith(".xlsx"):
-                out.writestr(re.sub(r"\.xlsx$", ".pdf", info.filename, flags=re.I), to_pdf(src.read(info.filename), draft))
+                out.writestr(re.sub(r"\.xlsx$", ".pdf", info.filename, flags=re.I), to_pdf(src.read(info.filename), draft, prepare=prepare))
     return buf.getvalue()
 
 

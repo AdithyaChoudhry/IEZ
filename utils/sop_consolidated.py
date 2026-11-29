@@ -689,6 +689,8 @@ def generate_consolidated(sop_bytes: bytes, sop_filename: str, datasheet_sheet: 
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(sop_bytes))                       # a copy in memory - the upload is never changed
         keep = {ctx.target, ctx.annexure.sheet}
+        from .datasheet_submission import freeze_static_cover_text
+        freeze_static_cover_text(wb)
         for sn in list(wb.sheetnames):
             if sn not in keep:
                 del wb[sn]

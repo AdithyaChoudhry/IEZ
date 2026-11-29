@@ -288,13 +288,15 @@ def _run_generate_job(job_id, sop_bytes, sop_filename, datasheet_sheet,
         generated = len(set(map(str, selected_tags))) - len(failed)
         # centralised cover sheet: one per datasheet document (library template = instrument type), Excel and PDF alike
         from .deliverables import finalize
+        from utils.datasheet_submission import finish_package
         try:
             label = DL.entry(template_id)["display_name"] if template_id else instrument_type
         except Exception:
             label = instrument_type
         zip_bytes, filename, cover = finalize(user_id, "datasheet", project_id, zip_bytes, filename,
                                               sub_key=template_id or str(instrument_type or ""), sub_label=label,
-                                              custom_template=cover_template)
+                                              custom_template=cover_template,
+                                              finisher=lambda data, name, ctx: finish_package(data, name, header, ctx))
         generation_cache[f"{user_id}_sop_datasheet"] = {"bytes": zip_bytes, "filename": filename}
         try:
             _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

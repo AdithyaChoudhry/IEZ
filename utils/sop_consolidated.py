@@ -253,6 +253,8 @@ class Context:
     missing_refs: list[str]
     full_df: Optional[pd.DataFrame] = None       # set when `df` holds only the eligible instruments of `instrument_type`
     instrument_type: str = ""
+    process: Any = None                          # utils.datasheet_process.ProcessData: fills the process columns
+    process_report: Any = None                   # what the last annexure_records() took from it
 
     def why(self, tag: str) -> str:
         """Why a selected tag has no row in `df`."""
@@ -350,6 +352,17 @@ def annexure_records(ctx: Context, tags: list[str], mapping: dict[int, Optional[
                 col = mapping.get(ac.col)
                 rec[ac.col] = _cell(r.get(col)) if (r is not None and col) else None
         out.append(rec)
+    if ctx.process is not None:
+        from . import datasheet_process as PD
+        ctx.process_report = report = PD.Report()
+        for ac in ann.columns:
+            if ac.kind != "data":
+                continue
+            rule, unit = PD.rule_for(ac.header, ac.sub)
+            if rule is None:
+                continue
+            for t, rec in zip(tags, out):
+                rec[ac.col] = report.take(ctx.process, str(t).strip(), ac.label, rule, unit, rec[ac.col])
     return out
 
 
@@ -446,15 +459,17 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
             ann = ctx.annexure
             mapping = normalize_mapping(ann, iodb_cols, user_mapping)
             recs = annexure_records(ctx, [t for t in tags if t in rows], mapping, rows)
-            unmapped = [ac.label for ac in ann.columns if ac.kind == "data" and not mapping.get(ac.col)]
+            sources = ctx.process_report.sources if ctx.process_report else {}
+            unmapped = [ac.label for ac in ann.columns if ac.kind == "data" and not mapping.get(ac.col) and ac.label not in sources]
             if unmapped:
                 add("REVIEW", "UNMAPPED_COLUMN", f"{len(unmapped)} annexure column(s) have no IODB source and will stay blank: {', '.join(unmapped)}.")
             for ac in ann.columns:
-                if ac.kind != "data" or not mapping.get(ac.col):
+                if ac.kind != "data" or not (mapping.get(ac.col) or ac.label in sources):
                     continue
                 blank = [t for t, rec in zip([t for t in tags if t in rows], recs) if rec.get(ac.col) is None]
                 if blank:
-                    add("REVIEW", "MISSING_TAG_DATA", f"'{ac.label}' is blank in the IODB for {len(blank)} tag(s): {', '.join(blank[:8])}{' …' if len(blank) > 8 else ''}.", field=ac.label)
+                    where = "the Process DB and the IODB" if ac.label in sources else "the IODB"
+                    add("REVIEW", "MISSING_TAG_DATA", f"'{ac.label}' is blank in {where} for {len(blank)} tag(s): {', '.join(blank[:8])}{' …' if len(blank) > 8 else ''}.", field=ac.label)
             for ref in ctx.missing_refs:
                 add("REVIEW", "MISSING_ANNEXURE_SHEET", f"The datasheet refers to {ref}, which is not in the workbook - those rows keep the reference text.")
             result["annexure"] = {
@@ -462,12 +477,17 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
                 "columns": [{**asdict(ac), "iodb_column": mapping.get(ac.col) if ac.kind == "data" else None} for ac in ann.columns],
                 "preview": [{str(k): v for k, v in r.items()} for r in recs[:10]],
             }
+            for c in result["annexure"]["columns"]:
+                c["process_column"] = sources.get(c["label"]) if c["kind"] == "data" else None
     else:
         # individual: tag-specific fields that will still show their placeholder
         colmap = _build_iodb_colmap(ctx.df, ctx.fields)
         unresolved: dict[str, list[str]] = {}
+        if ctx.process is not None:
+            from .datasheet_process import Report
+            ctx.process_report = Report()
         for t, r in rows.items():
-            res = _resolve_values_for_tag(ctx.fields, overrides, r, colmap, t)
+            res = _resolve_values_for_tag(ctx.fields, overrides, r, colmap, t, ctx.process, ctx.process_report)
             for f in ctx.fields:
                 if f.source != "iodb":
                     continue
@@ -475,6 +495,9 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
                     unresolved.setdefault(f.label, []).append(t)
         for lab, ts in unresolved.items():
             add("REVIEW", "UNRESOLVED_PLACEHOLDER", f"'{lab}' keeps its 'REFER ANNEXURE' text in {len(ts)} datasheet(s) - no IODB column or value.", field=lab)
+    if ctx.process is not None and ctx.process_report is not None:
+        from .datasheet_process import describe
+        result["process_db"] = describe(ctx.process, ctx.process_report, [t for t in tags if t in rows], add)
     result["iodb_columns"] = iodb_cols
     result["issues"] = issues
     result["counts"] = _counts(issues)
@@ -607,12 +630,13 @@ def _expand_annexure_inplace(ws, ann: AnnexureSpec, recs: list[dict[int, Any]]) 
 
 
 def generate_consolidated(sop_bytes: bytes, sop_filename: str, datasheet_sheet: str, iodb_bytes: bytes, instrument_type: str,
-                          selected_tags: list[str], overrides: Optional[dict] = None, user_mapping: Optional[dict] = None
-                          ) -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
+                          selected_tags: list[str], overrides: Optional[dict] = None, user_mapping: Optional[dict] = None,
+                          process=None) -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
     """One workbook: main datasheet (common specifications) + tag-wise annexure. Returns (bytes, filename, error, failed)."""
     overrides = overrides or {}
     try:
         ctx = load_context(sop_bytes, sop_filename, datasheet_sheet, iodb_bytes, instrument_type)
+        ctx.process = process
     except Exception as exc:
         return None, "", str(exc), []
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", datasheet_sheet).strip("_") or "DATASHEET"
@@ -658,12 +682,13 @@ def generate_consolidated(sop_bytes: bytes, sop_filename: str, datasheet_sheet: 
 
 
 def generate_package(fmt: str, sop_bytes: bytes, sop_filename: str, datasheet_sheet: str, iodb_bytes: bytes, instrument_type: str,
-                     selected_tags: list[str], overrides: Optional[dict] = None, user_mapping: Optional[dict] = None
-                     ) -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
+                     selected_tags: list[str], overrides: Optional[dict] = None, user_mapping: Optional[dict] = None,
+                     process=None) -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
     """Single entry point: dispatch to the individual (existing) or consolidated strategy."""
     if fmt == INDIVIDUAL:
         from .sop_datasheet import generate_with_report
-        return generate_with_report(sop_bytes, sop_filename, datasheet_sheet, iodb_bytes, instrument_type, selected_tags, overrides)
+        return generate_with_report(sop_bytes, sop_filename, datasheet_sheet, iodb_bytes, instrument_type, selected_tags, overrides, process)
     if fmt == CONSOLIDATED:
-        return generate_consolidated(sop_bytes, sop_filename, datasheet_sheet, iodb_bytes, instrument_type, selected_tags, overrides, user_mapping)
+        return generate_consolidated(sop_bytes, sop_filename, datasheet_sheet, iodb_bytes, instrument_type, selected_tags, overrides,
+                                     user_mapping, process)
     return None, "", f"Unknown datasheet generation format '{fmt}'.", []

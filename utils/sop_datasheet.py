@@ -681,6 +681,8 @@ def _resolve_values_for_tag(
     iodb_row: pd.Series | None,
     iodb_colmap: dict[int, str],
     tag: str,
+    process=None,                 # utils.datasheet_process.ProcessData: the source of the process data fields
+    report=None,
 ) -> dict[tuple[int, int], tuple[str, str]]:
     """Resolve every field's value cell for one tag → {(row,col): (value, source)}."""
     resolved: dict[tuple[int, int], tuple[str, str]] = {}
@@ -703,6 +705,15 @@ def _resolve_values_for_tag(
                     if raw is not None and str(raw).strip() not in ("", "nan"):
                         val = str(raw).strip()
                 resolved[(f.row, col)] = (val, "iodb")
+            if process is not None:
+                from . import datasheet_process as PD
+                sub = f.sub_labels[idx] if idx < len(f.sub_labels) else ""
+                rule, unit = PD.rule_for(f.label, sub, f.section)
+                typed = bool(f.source == "predefined" and ov and idx < len(ov) and ov[idx] != "")     # the engineer's own entry wins
+                if rule is not None and not typed:
+                    val, source = resolved[(f.row, col)]
+                    column = f"{f.label} · {sub}" if sub else f.label
+                    resolved[(f.row, col)] = (report.take(process, str(tag).strip(), column, rule, unit, val), source)
     return resolved
 
 
@@ -759,6 +770,7 @@ def generate_with_report(
     sop_bytes: bytes, sop_filename: str, datasheet_sheet: str,
     iodb_bytes: bytes, instrument_type: str, selected_tags: list[str],
     overrides: dict[str, list[str]] | None = None,
+    process=None,
 ) -> tuple[bytes | None, str, str | None, list[dict]]:
     """
     Generate one datasheet (.xlsx) per selected tag, zipped.
@@ -803,6 +815,10 @@ def generate_with_report(
     df = DE.eligible_frame(full_df, instrument_type)          # only eligible physical instruments can get a datasheet
 
     iodb_colmap = _build_iodb_colmap(df, fields)
+    report = None
+    if process is not None:
+        from .datasheet_process import Report
+        report = Report()
 
     zip_buf = io.BytesIO()
     written = 0
@@ -821,7 +837,7 @@ def generate_with_report(
             iodb_row = match.iloc[0]
 
             try:
-                resolved = _resolve_values_for_tag(fields, overrides, iodb_row, iodb_colmap, tag)
+                resolved = _resolve_values_for_tag(fields, overrides, iodb_row, iodb_colmap, tag, process, report)
 
                 if is_xlsx:
                     file_bytes = _generate_xlsx_inplace(sop_bytes, target_name, resolved)

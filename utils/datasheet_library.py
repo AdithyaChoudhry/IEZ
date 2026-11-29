@@ -807,7 +807,8 @@ def annexure_gaps(ann: SC.AnnexureSpec, tags: list[str], recs: list[dict[int, An
 
 def generate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: Optional[dict] = None,
              user_mapping: Optional[dict] = None, header: Optional[dict] = None, field_scope: Optional[dict] = None,
-             annexure_values: Optional[dict] = None, instrument_type: str = "") -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
+             annexure_values: Optional[dict] = None, instrument_type: str = "", process=None
+             ) -> tuple[Optional[bytes], str, Optional[str], list[dict]]:
     """One consolidated workbook from a copy of the library template. -> (bytes, filename, error, failed).
     Only eligible physical instruments of `instrument_type` are written; any other selected tag is reported in `failed`."""
     from openpyxl import load_workbook
@@ -819,6 +820,7 @@ def generate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: Op
     except LibraryError as exc:
         return None, "", str(exc), []
     t, ctx = lc.t, lc.ctx
+    ctx.process = process
     filename = output_filename(t)
     clean_tags, _ = SC._unique(tags)
     rows, missing, _ = SC._rows_for(ctx, clean_tags)
@@ -865,8 +867,9 @@ def generate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: Op
 # ── library-specific validation (added to sop_consolidated.validate) ─────────────────────────────────────────────
 def validate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: dict, user_mapping: Optional[dict],
              instrument_type: str = "", header: Optional[dict] = None, field_scope: Optional[dict] = None,
-             ai_confidence: Optional[dict] = None, annexure_values: Optional[dict] = None) -> dict:
+             ai_confidence: Optional[dict] = None, annexure_values: Optional[dict] = None, process=None) -> dict:
     lc = load_context(template_id, iodb_bytes, field_scope, instrument_type)
+    lc.ctx.process = process
     res = SC.validate(lc.ctx, SC.CONSOLIDATED, tags, overrides, user_mapping)
     issues = res["issues"]
 
@@ -887,11 +890,14 @@ def validate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: di
         for g in gaps:
             by_col.setdefault(g["label"], []).append(g["tag"])
         for lab, ts in by_col.items():
-            add("REVIEW", "MISSING_TAG_DATA", f"'{lab}' is not in the IODB for {len(ts)} tag(s): {', '.join(ts[:8])}"
+            where = "the Process DB or the IODB" if process is not None and lab in lc.ctx.process_report.sources else "the IODB"
+            add("REVIEW", "MISSING_TAG_DATA", f"'{lab}' is not in {where} for {len(ts)} tag(s): {', '.join(ts[:8])}"
                 f"{' …' if len(ts) > 8 else ''} - enter it in the annexure table below or leave it blank on purpose.", field=lab)
         res["annexure"].update(preview=[{str(k): v for k, v in r.items()} for r in recs[:10]], missing=gaps[:3000],
                                missing_total=len(gaps), manual_filled=filled)
 
+    # the duplicate-row check below reads the IODB only; a Process DB value takes the place of the IODB's
+    from_process = set(lc.ctx.process_report.sources) if process is not None and lc.ctx.process_report else set()
     t = lc.t
     if instrument_type:
         m = match_type(instrument_type)
@@ -909,7 +915,7 @@ def validate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: di
     for tag in SC._unique(tags)[0]:
         m_rows = lc.ctx.df[keyed == tag]
         if len(m_rows) > 1:
-            diff = [ac.label for ac in ann.columns if ac.kind == "data" and mapping.get(ac.col)
+            diff = [ac.label for ac in ann.columns if ac.kind == "data" and mapping.get(ac.col) and ac.label not in from_process
                     and len({SC._cell(v) for v in m_rows[mapping[ac.col]].tolist()} - {None}) > 1]
             if diff:
                 add("REVIEW", "CONFLICTING_TAG_DATA", f"Tag {tag}: its IODB rows disagree on {', '.join(diff[:4])} - the first row is used.", tag=tag)

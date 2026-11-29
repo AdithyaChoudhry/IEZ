@@ -86,8 +86,9 @@ const FORMAT_INFO: Record<GenFormat, { label: string; desc: string }> = {
 };
 interface VIssue { severity: 'ERROR' | 'REVIEW' | 'INFO'; code: string; message: string; tag?: string; field?: string }
 interface VResult { format: string; issues: VIssue[]; counts: { ERROR: number; REVIEW: number }; iodb_columns?: string[];
+  process_db?: { filename: string; digest: string; matched: string[]; unmatched: string[]; copied: number };
   annexure?: { sheet: string; capacity: number; rows: number; preview: Record<string, any>[];
-    columns: { col: number; label: string; kind: string; hidden: boolean; iodb_column: string | null }[];
+    columns: { col: number; label: string; kind: string; hidden: boolean; iodb_column: string | null; process_column?: string | null }[];
     missing?: { tag: string; col: number; label: string }[]; missing_total?: number; manual_filled?: number } }
 interface ApprovalInfo { approved_by: string; employee_id: string; role: string; date: string; time_log: string; }
 interface GenStatus { job_id: string; status: 'processing' | 'done' | 'error'; result?: { filename: string; tag_count: number; message: string; requested_count?: number; failed_tags?: { tag: string; reason: string }[]; format?: GenFormat; cover?: AppliedCover | null }; error?: string; }
@@ -629,6 +630,10 @@ export default function DataSheetGenerator() {
   const [selectedType, setSelectedType] = useState('');
   const [typeSearch, setTypeSearch] = useState('');
   const [iodbPrint, setIodbPrint] = useState('');
+  // Optional completed Process DB: the source of the process data of the selected tags. The file itself is not kept over a refresh.
+  const [processFile, setProcessFile] = useState<File | null>(null);
+  const [processDb, setProcessDb] = useState<{ name: string; print: string } | null>(null);
+  const processMissing = !!processDb && !processFile;
   const iodbPrintRef = useRef('');
 
   // Step 2
@@ -709,6 +714,7 @@ export default function DataSheetGenerator() {
       else if (saved) {
         const s = JSON.parse(saved);
         if (s.iodbPrint) { iodbPrintRef.current = s.iodbPrint; setIodbPrint(s.iodbPrint); }
+        if (s.processDb) setProcessDb(s.processDb);
         if (s.step) setStep(!VENDOR_STEPS_ENABLED && VENDOR_STEP_NOS.includes(s.step) ? 9 : s.step);
         if (s.instrumentTypes) setInstrumentTypes(s.instrumentTypes);
         if (s.selectedType) setSelectedType(s.selectedType);
@@ -755,7 +761,7 @@ export default function DataSheetGenerator() {
     if (step === 1 && instrumentTypes.length === 0) return; // nothing worth saving yet
     try {
       sessionStorage.setItem('datasheet_state', JSON.stringify({
-        eligibility: ELIGIBILITY_VERSION, iodbPrint,
+        eligibility: ELIGIBILITY_VERSION, iodbPrint, processDb,
         step, instrumentTypes, selectedType, tags, selectedTags,
         selectedDatasheet, fields, specValues, specSources,
         kbValues, iodbGreen, iodbConfirmed, overrides,
@@ -768,7 +774,7 @@ export default function DataSheetGenerator() {
       fields, specValues, specSources, kbValues, iodbGreen, iodbConfirmed, overrides,
       vendorScores, selectedVS, approval, pendingReqId, reqStatus, genStatus,
       genFormat, annexMap, aiResults, requestedFp, approvedFp,
-      templateId, templateInfo, headerFields, header, fieldScope, aiConf, typeTemplate, annexValues, iodbPrint]);
+      templateId, templateInfo, headerFields, header, fieldScope, aiConf, typeTemplate, annexValues, iodbPrint, processDb]);
 
   const filteredTags = useMemo(() => tags.filter(t => t.toLowerCase().includes(tagSearch.toLowerCase())), [tags, tagSearch]);
   const iodbFields = useMemo(() => fields.filter(f => f.input_type === 'iodb'), [fields]);
@@ -807,6 +813,34 @@ export default function DataSheetGenerator() {
       setNotice('The IODB was replaced: the instrument selection was cleared and any earlier approval no longer applies.');
     }
   };
+  const changeProcessDb = async (f: File | null) => {
+    const print = f ? await fingerprintOf(f) : '';
+    setProcessFile(f);
+    if (print === (processDb?.print || '')) return;                 // the same file selected again
+    setProcessDb(f ? { name: f.name, print } : null); setValidation(null); setGenStatus(null);
+    invalidateApproval(f ? 'The Process DB was changed.' : 'The Process DB was removed.');
+  };
+  const processPicker = () => (
+    <div className="rounded-xl px-3 py-3 mt-3" data-testid="process-db-picker"
+      style={{ border: `1px dashed ${processMissing ? 'var(--gold)' : 'var(--b2)'}`, background: 'var(--s2)' }}>
+      <p className="text-xs font-semibold" style={{ color: 'var(--t0)' }}>Process DB <span className="font-normal" style={{ color: 'var(--t2)' }}>(optional)</span></p>
+      <p className="text-[11px] mt-0.5 mb-2" style={{ color: 'var(--t2)' }}>
+        Upload the completed Process DB (.xlsx). Selected tags are matched by TAG NUMBER, and their process data (fluid, pressure, temperature, flow, tank and line data) is taken from it. Values in a different unit are reported, not converted.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg cursor-pointer" style={{ background: 'var(--s3)', border: '1px solid var(--b2)', color: 'var(--t0)' }}>
+          <Upload className="w-3 h-3" /> {processDb ? 'Change file' : 'Choose Process DB'}
+          <input type="file" accept=".xlsx,.xlsm" className="sr-only" aria-label="Process DB file"
+            onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) changeProcessDb(f); }} />
+        </label>
+        {processDb && <>
+          <span className="text-xs font-mono break-all" style={{ color: processMissing ? 'var(--gold)' : 'var(--t1)' }}>{processDb.name}</span>
+          <button type="button" onClick={() => changeProcessDb(null)} className="text-xs underline" style={{ color: 'var(--t2)' }}>Remove</button>
+        </>}
+      </div>
+      {processMissing && <p className="text-[11px] mt-2" style={{ color: 'var(--gold)' }}>The file was cleared by the page refresh: choose it again, or remove it.</p>}
+    </div>
+  );
   const group = iodbAnalysis?.groups.find((g) => g.instrument_type === selectedType) ?? null;
   const templateFor = (g: IodbGroup) => typeTemplate[g.instrument_type] ?? g.template_id ?? '';
   const loadTemplate = async (id: string, scope?: Record<string, string>) => {
@@ -946,7 +980,8 @@ export default function DataSheetGenerator() {
     return m;
   };
   const fingerprint = () => JSON.stringify({ f: genFormat, t: [...selectedTags].sort(), d: selectedDatasheet, o: effectiveOverrides(),
-    m: genFormat === 'CONSOLIDATED' ? currentMapping() : {}, tid: templateId, h: header, sc: fieldScope, av: annexValuesClean() });
+    m: genFormat === 'CONSOLIDATED' ? currentMapping() : {}, tid: templateId, h: header, sc: fieldScope, av: annexValuesClean(),
+    ...(processDb ? { pd: processDb.print } : {}) });
   const invalidateApproval = (why: string) => {
     if (!approval && reqStatus === 'idle' && !pendingReqId) return;
     if (reqPollRef.current) clearInterval(reqPollRef.current);
@@ -954,7 +989,7 @@ export default function DataSheetGenerator() {
     setNotice(`${why} The previous approval no longer applies - raise a new approval request.`);
   };
   const runValidation = async (mapping?: Record<string, string>) => {
-    if (!iodbFile || !selectedDatasheet || !genFormat || (!sopFile && !templateId)) return;
+    if (!iodbFile || !selectedDatasheet || !genFormat || (!sopFile && !templateId) || processMissing) return;
     setValidating(true);
     try {
       const fd = new FormData();
@@ -968,13 +1003,14 @@ export default function DataSheetGenerator() {
       fd.append('selected_tags', JSON.stringify(selectedTags)); fd.append('generation_format', genFormat);
       fd.append('overrides', JSON.stringify(effectiveOverrides()));
       fd.append('annexure_mapping', JSON.stringify(mapping ?? annexMap));
+      if (processFile) fd.append('process_db_file', processFile);
       const res = await api.post('/sop-datasheet/validate', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       if (!res.data || !res.data.counts) throw new Error('Unexpected validation response');
       setValidation(res.data);
-    } catch (e: any) { setError(e?.response?.data?.detail || e?.message || 'Validation failed'); }
+    } catch (e: any) { setValidation(null); setError(e?.response?.data?.detail || e?.message || 'Validation failed'); }
     finally { setValidating(false); }
   };
-  useEffect(() => { if (step === 5 && (sopFile || templateId) && iodbFile) runValidation(); }, [step, genFormat]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (step === 5 && (sopFile || templateId) && iodbFile) runValidation(); }, [step, genFormat, processFile, processDb]); // eslint-disable-line react-hooks/exhaustive-deps
   // A pending approval keeps being checked after a page refresh
   useEffect(() => {
     if (reqStatus !== 'pending' || !pendingReqId || reqPollRef.current) return;
@@ -1009,6 +1045,7 @@ export default function DataSheetGenerator() {
   const startGenerate = async () => {
     if ((!sopFile && !templateId) || !iodbFile || !selectedDatasheet || !selectedTags.length) return;
     if (!genFormat) { setError('Select the datasheet generation format first.'); return; }
+    if (processMissing) { setError('Choose the Process DB again (it was cleared by the page refresh).'); return; }
     if (!pendingReqId || reqStatus !== 'approved' || !approvedFp) { setError('Lead Engineer approval is required before generation.'); return; }
     if (approvedFp !== fingerprint()) {
       invalidateApproval('The format, tags, template, specification values or annexure mapping changed after approval.');
@@ -1040,6 +1077,7 @@ export default function DataSheetGenerator() {
       fd.append('generation_format', genFormat);
       fd.append('approval_id', String(pendingReqId));
       if (genFormat === 'CONSOLIDATED') fd.append('annexure_mapping', JSON.stringify(currentMapping()));
+      if (processFile) fd.append('process_db_file', processFile);
       if (getCurrentProject()) fd.append('project_id', getCurrentProject());      // resolves this datasheet's cover sheet (MDL)
       if (coverTemplate) fd.append('cover_template_file', coverTemplate);
       const res = await api.post('/sop-datasheet/generate', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
@@ -1112,6 +1150,7 @@ export default function DataSheetGenerator() {
               </details>
             )}
             <SharedIodbPanel compact file={iodbFile} onChange={changeIodb} />
+            {processPicker()}
             {iodbFile && !iodbAnalysis && (
               <Button onClick={analyseIodb} loading={busy} fullWidth className="mt-3">
                 <Search className="w-3.5 h-3.5" /> Analyse IODB
@@ -1322,6 +1361,7 @@ export default function DataSheetGenerator() {
             <p className="text-xs mb-3" style={{ color: 'var(--t2)' }}>
               The following fields will be automatically fetched from IODB for the selected tag(s).
               Review before mapping.
+              {processDb && <> Process data fields come from the Process DB <b style={{ color: 'var(--t0)' }}>{processDb.name}</b> for the tags it contains.</>}
             </p>
             <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto">
               {iodbFields.map(f => (
@@ -1539,7 +1579,7 @@ export default function DataSheetGenerator() {
                           {empty && <span className="text-[10px]" style={{ color: f.origin === 'vendor' ? 'var(--t2)' : 'var(--gold)' }}>{f.origin === 'vendor' ? 'filled after vendor selection' : 'missing - enter it or leave blank on purpose'}</span>}
                         </td>
                         <td className="px-3 py-1.5"><span className="text-[10px] font-bold" style={{ color: f.scope === 'common' ? sc : 'var(--ok)' }}>
-                          {f.scope === 'common' ? sl : 'IODB → Annexure'}{src === 'ai' && aiConf[f.key] !== undefined ? ` ${Math.round(aiConf[f.key] * 100)}%` : ''}</span></td>
+                          {f.scope === 'common' ? sl : processDb ? 'IODB / Process DB → Annexure' : 'IODB → Annexure'}{src === 'ai' && aiConf[f.key] !== undefined ? ` ${Math.round(aiConf[f.key] * 100)}%` : ''}</span></td>
                       </tr>);
                   })}
                 </tbody>
@@ -1608,8 +1648,11 @@ export default function DataSheetGenerator() {
                 {validating ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />} Re-check
               </button>
             </div>
+            <div className="mb-3">{processPicker()}</div>
+            {validation?.process_db && <p className="text-xs mb-2" style={{ color: 'var(--t1)' }} data-testid="process-db-summary">
+              Process DB: <b style={{ color: 'var(--t0)' }}>{validation.process_db.matched.length} of {validation.process_db.matched.length + validation.process_db.unmatched.length} tag(s) matched</b> · {validation.process_db.copied} value(s) taken from it</p>}
             {!validation && <p className="text-xs" style={{ color: 'var(--t2)' }}>{validating ? 'Checking tags, IODB data and template…' : ((!sopFile && !templateId) || !iodbFile)
-              ? 'The IODB and the SOP workbook have to be selected again after a page refresh (steps 1 and 3) - files are not kept by the browser.' : 'Not checked yet.'}</p>}
+              ? 'The IODB and the SOP workbook have to be selected again after a page refresh (steps 1 and 3) - files are not kept by the browser.' : processMissing ? 'Choose the Process DB again, then the checks run.' : 'Not checked yet.'}</p>}
             {validation && validation.issues.length === 0 && <p className="text-xs" style={{ color: 'var(--ok)' }}>All checks passed.</p>}
             {validation && validation.issues.length > 0 && (
               <ul className="space-y-1 max-h-56 overflow-y-auto">
@@ -1624,12 +1667,13 @@ export default function DataSheetGenerator() {
                 <p className="text-xs font-semibold mb-1" style={{ color: 'var(--t0)' }}>Annexure {validation.annexure.sheet} - {validation.annexure.rows} tag row(s) · column mapping (confirm before approval)</p>
                 <div className="overflow-auto max-h-72 rounded-lg" style={{ border: '1px solid var(--b1)' }}>
                   <table className="w-full text-xs">
-                    <thead><tr><th className="text-left px-2 py-1.5">Annexure column</th><th className="text-left px-2 py-1.5">IODB column</th><th className="text-left px-2 py-1.5">{selectedTags[0] || 'First tag'}</th></tr></thead>
+                    <thead><tr><th className="text-left px-2 py-1.5">Annexure column</th><th className="text-left px-2 py-1.5">{validation.process_db ? 'Source' : 'IODB column'}</th><th className="text-left px-2 py-1.5">{selectedTags[0] || 'First tag'}</th></tr></thead>
                     <tbody>
                       {validation.annexure.columns.map(c => (
                         <tr key={c.col}>
                           <td className="px-2 py-1">{c.label}{c.hidden ? ' (hidden column)' : ''}</td>
                           <td className="px-2 py-1">
+                            {c.process_column && <span className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--ok)' }}>Process DB: {c.process_column} <span className="font-normal" style={{ color: 'var(--t2)' }}>· where it has no value:</span></span>}
                             {c.kind === 'data' ? (
                               <select value={annexMap[String(c.col)] ?? (c.iodb_column || '')}
                                 onChange={e => { const m = { ...annexMap, [String(c.col)]: e.target.value }; setAnnexMap(m); runValidation(m); }}
@@ -1670,10 +1714,10 @@ export default function DataSheetGenerator() {
                   const setCell = (t: string, c: number, v: string) => setAnnexValues(a => ({ ...a, [t]: { ...(a[t] || {}), [String(c)]: v } }));
                   return (<>
                     <p className="text-xs font-semibold mt-5 mb-1 flex items-center gap-1.5" style={{ color: 'var(--gold)' }}>
-                      <AlertTriangle className="w-3.5 h-3.5" /> Annexure details not found in the IODB - {ann.missing_total ?? gaps.length} blank cell(s)
+                      <AlertTriangle className="w-3.5 h-3.5" /> Annexure details not found in {validation.process_db ? 'the Process DB or the IODB' : 'the IODB'} - {ann.missing_total ?? gaps.length} blank cell(s)
                       {ann.manual_filled ? <span style={{ color: 'var(--ok)' }}> · {ann.manual_filled} entered by you</span> : null}
                     </p>
-                    <p className="text-[11px] mb-2" style={{ color: 'var(--t2)' }}>Enter the missing values for each tag (leave a cell empty to keep it blank). Values from the IODB are never replaced. They go for approval with the datasheet.</p>
+                    <p className="text-[11px] mb-2" style={{ color: 'var(--t2)' }}>Enter the missing values for each tag (leave a cell empty to keep it blank). Values from the uploaded files are never replaced by typed ones. They go for approval with the datasheet.</p>
                     <div className="overflow-auto max-h-80 rounded-lg" style={{ border: '1px solid var(--gold)' }}>
                       <table className="text-[11px]">
                         <thead style={{ background: 'var(--s2)' }}><tr>
@@ -1689,7 +1733,7 @@ export default function DataSheetGenerator() {
                               return <td key={c.col} className="px-1 py-0.5">{ask
                                 ? <input value={v} onChange={e => setCell(t, c.col, e.target.value)} placeholder="enter…" aria-label={`${c.label} for ${t}`}
                                     className="w-32 px-1.5 py-1 rounded text-[11px]" style={{ background: 'var(--s1)', border: `1px solid ${v ? 'var(--b2)' : 'var(--gold)'}`, color: 'var(--t0)', outline: 'none' }} />
-                                : <span className="px-1.5" style={{ color: 'var(--t2)' }}>from IODB</span>}</td>;
+                                : <span className="px-1.5" style={{ color: 'var(--t2)' }}>{validation.process_db ? 'filled' : 'from IODB'}</span>}</td>;
                             })}
                           </tr>))}</tbody>
                       </table>
@@ -2033,6 +2077,7 @@ export default function DataSheetGenerator() {
               {genStatus?.status === 'error' && (
                 <Alert variant="error">{genStatus.error || 'Generation failed'}</Alert>
               )}
+              {!genStatus && processMissing && <div className="text-left mb-4">{processPicker()}</div>}
               {!genStatus && (
                 <div className="text-left mb-4">
                   <DeliverableCoverCard docType="datasheet" subKey={templateId || selectedType} subLabel={templateInfo?.display_name || selectedType}
@@ -2058,7 +2103,7 @@ export default function DataSheetGenerator() {
                 setSpecValues({}); setSpecSources({}); setApproval(null); setLocked(false);
                 setVendorScores(null); setSelectedVS(null); setGenStatus(null);
                 setGenFormat(''); setAnnexMap({}); setValidation(null); setRequestedFp(null); setApprovedFp(null); setPendingReqId(null); setReqStatus('idle');
-                iodbPrintRef.current = ''; setIodbPrint('');
+                iodbPrintRef.current = ''; setIodbPrint(''); setProcessFile(null); setProcessDb(null);
                 setIodbAnalysis(null); setTypeTemplate({}); setTemplateId(''); setTemplateInfo(null); setHeader({}); setFieldScope({}); setAiConf({}); setOverrides({});
               }}>
                 New Datasheet
@@ -2093,10 +2138,12 @@ export default function DataSheetGenerator() {
           extra={{
             display: { 'Datasheet Format': genFormat ? FORMAT_INFO[genFormat].label : '', 'Datasheet': selectedDatasheet,
                        ...(templateInfo ? { 'Template': `${templateInfo.display_name} (${templateInfo.version})`, 'Output': templateInfo.output_filename } : {}),
+                       ...(validation?.process_db ? { 'Process DB': `${validation.process_db.filename} (${validation.process_db.matched.length} tag(s) matched)` } : {}),
                        'Validation': validation ? `${validation.counts.ERROR} error(s), ${validation.counts.REVIEW} review item(s)` : 'not run' },
             machine: { format: genFormat, datasheet: selectedDatasheet, overrides: effectiveOverrides(),
                        template_id: templateId || null, instrument_type: selectedType, header, field_scope: fieldScope, annexure_values: annexValuesClean(),
                        annexure_mapping: genFormat === 'CONSOLIDATED' ? currentMapping() : null,
+                       ...(validation?.process_db ? { process_db: validation.process_db.digest } : {}),
                        review_items: (validation?.issues || []).map(i => i.message) },
           }}
           onSuccess={(reqId) => {

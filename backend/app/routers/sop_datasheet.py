@@ -53,6 +53,7 @@ from utils.sop_datasheet import (
 from utils import sop_consolidated as SC
 from utils import datasheet_library as DL
 from utils import datasheet_eligibility as DE
+from utils import datasheet_process as PD
 
 logger = logging.getLogger(__name__)
 
@@ -264,22 +265,22 @@ def _run_generate_job(job_id, sop_bytes, sop_filename, datasheet_sheet,
                       iodb_bytes, instrument_type, selected_tags, overrides, user_id,
                       generation_format=SC.INDIVIDUAL, annexure_mapping=None, approval_id=None,
                       template_id=None, header=None, field_scope=None, annexure_values=None,
-                      project_id=None, cover_template=None):
+                      project_id=None, cover_template=None, process=None):
     """Generate the datasheet package in a background thread (individual: one file per tag; consolidated: one workbook;
     library template: one consolidated workbook from the standard template library)."""
     try:
         if template_id:
             zip_bytes, filename, err, failed = DL.generate(template_id, iodb_bytes, selected_tags, overrides,
-                                                           annexure_mapping, header, field_scope, annexure_values, instrument_type)
+                                                           annexure_mapping, header, field_scope, annexure_values, instrument_type, process)
         elif generation_format == SC.INDIVIDUAL:
             zip_bytes, filename, err, failed = generate_datasheets(
                 sop_bytes, sop_filename, datasheet_sheet,
-                iodb_bytes, instrument_type, selected_tags, overrides,
+                iodb_bytes, instrument_type, selected_tags, overrides, process,
             )
         else:
             zip_bytes, filename, err, failed = SC.generate_package(
                 generation_format, sop_bytes, sop_filename, datasheet_sheet,
-                iodb_bytes, instrument_type, selected_tags, overrides, annexure_mapping,
+                iodb_bytes, instrument_type, selected_tags, overrides, annexure_mapping, process,
             )
         if err:
             generation_jobs[job_id] = {"status": "error", "error": err}
@@ -359,7 +360,8 @@ def _approved_package(db: Session, approval_id: int, fmt: str, tags: list, datas
     if meta_out is not None:
         meta_out.update(header=meta.get("header") if isinstance(meta.get("header"), dict) else {},
                         field_scope=meta.get("field_scope") if isinstance(meta.get("field_scope"), dict) else {},
-                        annexure_values=meta.get("annexure_values") if isinstance(meta.get("annexure_values"), dict) else {})
+                        annexure_values=meta.get("annexure_values") if isinstance(meta.get("annexure_values"), dict) else {},
+                        process_db=str(meta.get("process_db") or ""))
     if meta.get("datasheet") and meta["datasheet"] != datasheet_sheet:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=f"Request #{approval_id} was approved for datasheet '{meta['datasheet']}', not '{datasheet_sheet}'.")
@@ -381,6 +383,18 @@ def _ineligible(iodb_bytes: bytes, tags: list, instrument_type: str) -> list:
     if not str(instrument_type or "").strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select the instrument type.")
     return DE.check_selection(df, tags, instrument_type)
+
+
+async def _process_data(upload: UploadFile | None):
+    """The optional Process DB of a validate / generate request."""
+    if upload is None:
+        return None
+    _check_ext(upload.filename or "", {".xlsx", ".xlsm"})
+    data = await upload.read()
+    try:
+        return await run_in_threadpool(PD.load, data, upload.filename or "")
+    except PD.ProcessDbError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 def _json_obj(raw: str, what: str) -> dict:
@@ -408,6 +422,7 @@ async def validate_package(
     field_scope: str = Form("{}"),
     ai_confidence: str = Form("{}"),
     annexure_values: str = Form("{}"),               # library: {tag: {annexure column: value}} for cells the IODB leaves blank
+    process_db_file: UploadFile | None = File(None),   # completed Process DB: the source of the process data of the selected tags
     current_user: User = Depends(get_current_user),
 ):
     """Engineering checks before approval: tags in the IODB, duplicates, mandatory values, common specs that differ per tag,
@@ -419,12 +434,13 @@ async def validate_package(
         mapping_dict = json.loads(annexure_mapping) if annexure_mapping else {}
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid request data: {exc}")
+    process = await _process_data(process_db_file)
     if template_id:
         try:
             return await run_in_threadpool(DL.validate, template_id, await iodb_file.read(), tags_list, overrides_dict,
                                            mapping_dict, instrument_type, _json_obj(header, "document header"),
                                            _json_obj(field_scope, "field scope"), _json_obj(ai_confidence, "AI confidence"),
-                                           _json_obj(annexure_values, "annexure values"))
+                                           _json_obj(annexure_values, "annexure values"), process)
         except DL.LibraryError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if sop_file is None:
@@ -434,6 +450,7 @@ async def validate_package(
         ctx = SC.load_context(await sop_file.read(), sop_file.filename or "", datasheet_sheet, await iodb_file.read(), instrument_type)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    ctx.process = process
     return SC.validate(ctx, (generation_format or "").strip().upper(), tags_list, overrides_dict, mapping_dict)
 
 
@@ -451,6 +468,7 @@ async def generate(
     template_id: str = Form(""),                    # standard template library: consolidated only, approval required
     project_id: str | None = Form(None),            # selected project: resolves the datasheet's cover sheet (MDL)
     cover_template_file: UploadFile | None = File(None),   # optional custom cover sheet template
+    process_db_file: UploadFile | None = File(None),       # completed Process DB: the source of the process data
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -494,6 +512,12 @@ async def generate(
         if approved_mapping is not None:
             mapping_dict = approved_mapping
 
+    process = await _process_data(process_db_file)
+    if approval_id is not None and (process.digest if process else "") != approved_meta.get("process_db", ""):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"The Process DB differs from the one approved in request #{approval_id}"
+                                   " (another file, added or removed). Raise a new approval.")
+
     sop_bytes = await sop_file.read() if sop_file is not None else b""
     iodb_bytes = await iodb_file.read()
     cover_tpl = await cover_template_file.read() if cover_template_file is not None else None
@@ -513,7 +537,7 @@ async def generate(
               iodb_bytes, instrument_type, tags_list, overrides_dict, current_user.id,
               fmt, mapping_dict, approval_id, template_id or None,
               approved_meta.get("header") or {}, approved_meta.get("field_scope") or {},
-              approved_meta.get("annexure_values") or {}, project_id, cover_tpl),
+              approved_meta.get("annexure_values") or {}, project_id, cover_tpl, process),
         daemon=True,
     ).start()
 

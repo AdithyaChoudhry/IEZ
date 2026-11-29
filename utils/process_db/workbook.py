@@ -23,6 +23,7 @@ from openpyxl.utils import get_column_letter
 from utils import fast_style  # noqa: F401  (makes openpyxl open merged sheets quickly)
 
 from .template import SHEET, Template, norm
+from .units import NEW_DENSITY, OLD_DENSITY, density_from_kg_cm3
 
 _IDENTITY_FILL = PatternFill("solid", fgColor="FFF2F2F2")                 # columns A-N: taken from the IODB
 _NOT_APPLICABLE_FILL = PatternFill("lightUp", fgColor="FFBFBFBF", bgColor="FFE7E6E6")
@@ -233,6 +234,7 @@ def read_completed(data: bytes, filename: str, t: Template) -> dict:
         if header is None:
             raise WorkbookError("PROCESS_DB has no TAG NUMBER heading in its first 10 rows.")
         known, unknown, seen = {}, [], {}
+        old_density, converted, refused = None, 0, []         # a density column still headed kg/cm3
         for i, value in enumerate(header):
             if value is None or str(value).strip() == "":
                 continue
@@ -244,6 +246,8 @@ def read_completed(data: bytes, filename: str, t: Template) -> dict:
                                     f"{get_column_letter(i + 1)}): the file is ambiguous.")
             else:
                 seen[h], known[i] = i, h
+                if norm(value) == norm(OLD_DENSITY):
+                    old_density = i
         tag_head = t.standard[4]
         standard = set(t.standard)
         out, warnings, untagged = [], [], 0
@@ -253,6 +257,13 @@ def read_completed(data: bytes, filename: str, t: Template) -> dict:
             if r - header_no > _MAX_ROWS:
                 raise WorkbookError(f"The sheet has more than {_MAX_ROWS} data rows.")
             values = {h: clean_value(row[i]) for i, h in known.items() if i < len(row)}
+            if old_density is not None and values.get(NEW_DENSITY) is not None:
+                typed = values[NEW_DENSITY]
+                values[NEW_DENSITY], ok = density_from_kg_cm3(typed)
+                if not ok:
+                    refused.append(r)
+                elif values[NEW_DENSITY] != typed:
+                    converted += 1
             for i in unknown_filled:
                 if i < len(row) and clean_value(row[i]) is not None:
                     unknown_filled[i] += 1
@@ -266,6 +277,12 @@ def read_completed(data: bytes, filename: str, t: Template) -> dict:
                 continue
             out.append({"row": r, "tag": str(tag), "standard": {h: str(v) for h, v in values.items() if h in standard and v is not None},
                         "values": process})
+        if converted:
+            warnings.append(f"The density column is headed kg/cm3: {converted} value(s) were converted to kg/m3 (x 1,000,000).")
+        if refused:
+            warnings.append(f"{len(refused)} value(s) in the density column headed kg/cm3 are not possible kg/cm3 values and were "
+                            f"not read (row {', '.join(map(str, refused[:8]))}{' …' if len(refused) > 8 else ''}): enter them under "
+                            f"{NEW_DENSITY}.")
         if untagged:
             warnings.append(f"{untagged} row(s) hold process values but no TAG NUMBER: they were not read.")
         process_columns = [h for h in known.values() if h not in standard]

@@ -123,8 +123,7 @@ def test_units():
     assert v == 2 and n[0][0] == "unit_unknown"
     v, n = PD.value_for({"TANK HEIGHT (mm)": 4500}, *PD.rule_for("TANK HEIGHT(mtrs)"))
     assert v == 4.5 and n[0][0] == "converted"
-    v, n = PD.value_for({"DENSITY (kg/cm3)": 1000}, *PD.rule_for("DENSITY(Kg/m3)"))                  # the template's unit is in doubt
-    assert v is None and "1000 kg/cm3" in n[0][1]
+    assert PD.value_for({"DENSITY (kg/m3)": 998}, *PD.rule_for("DENSITY(Kg/m3)")) == (998, [])
 
 
 def test_ranges():

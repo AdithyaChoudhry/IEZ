@@ -17,6 +17,8 @@ from typing import Any, Optional
 
 import openpyxl
 
+from .units import NEW_DENSITY, OLD_DENSITY
+
 LIBRARY = Path(__file__).resolve().parents[2] / "backend" / "app" / "templates" / "process_db"
 DEFAULT_TEMPLATE = LIBRARY / "STANDARD_PROCESS_DB_TEMPLATE_Draft_R2.xlsx"
 SHEET = "PROCESS_DB"
@@ -26,8 +28,7 @@ PROFILE_SHEET = "INSTRUMENT_PROFILES"
 STANDARD_HEADINGS = ("S.NO", "REV NUMBER", "STATUS", "AREA CLASSIFICATION", "TAG NUMBER", "DESCRIPTION", "P&ID NUMBER", "INSTRUMENT NAME",
                      "INSTRUMENT MEASURING TYPE", "SERVICE", "EQUIPMENT NUMBER", "EQUIPMENT DESCRIPTION", "LINE NUMBER", "LINE SIZE")
 # unit labels of the supplied template that need engineering confirmation: kept exactly, only flagged
-_UNIT_DOUBTS = (("kg/cm3", "the density label states kg/cm3: confirm the intended unit"),
-                ("seimens", "the conductivity label states 'micro seimens': confirm the intended unit (µS/cm, mS/cm ...)"))
+_UNIT_DOUBTS = (("seimens", "the conductivity label states 'micro seimens': confirm the intended unit (µS/cm, mS/cm ...)"),)
 
 
 class TemplateError(Exception):
@@ -85,6 +86,8 @@ class Template:
         """The master heading that is exactly `text` (capitals and spacing aside), else None."""
         if not hasattr(self, "_by_norm"):
             self._by_norm = {norm(h): h for h in self.headings}
+            if NEW_DENSITY in self.headings:             # files made before the unit was corrected are still recognised
+                self._by_norm.setdefault(norm(OLD_DENSITY), NEW_DENSITY)
         return self._by_norm.get(norm(text))
 
     def ordered(self, names) -> list:

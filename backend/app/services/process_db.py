@@ -23,6 +23,7 @@ from utils.process_db import consolidate as C
 from utils.process_db import workbook as W
 from utils.process_db.instruments import Analysis
 from utils.process_db.template import Template
+from utils.process_db.units import NEW_DENSITY, OLD_DENSITY, density_from_kg_cm3
 
 _LIST_CAP = 500
 
@@ -324,6 +325,52 @@ def history(db: Session, project_id: str, tag: str = "", field: str = "", limit:
             "batches": [{"id": b.id, "kind": b.kind, "by": b.created_by, "at": (b.applied_at or b.created_at).isoformat() + "Z",
                          "files": [f["file"] for f in json.loads(b.files_json) if f.get("valid", True)],
                          "result": json.loads(b.result_json) if b.result_json else None} for b in batches]}
+
+
+# ── density unit correction ───────────────────────────────────────────────────────────────────────────────────
+def convert_density_unit(db: Session, user: str, apply: bool = True) -> dict:
+    """
+    One-time correction of the values saved under "DENSITY (kg/cm3)": they move to "DENSITY (kg/m3)" multiplied by 1,000,000,
+    with the old and the new value in the history. A value that cannot be kg/cm3, or whose instrument already has a kg/m3
+    value, is left as it is and counted. Running it again changes nothing. `apply` False only reports.
+    """
+    found = db.query(ProcessValue, ProcessInstrument).join(ProcessInstrument, ProcessInstrument.id == ProcessValue.instrument_id) \
+              .filter(ProcessValue.field == OLD_DENSITY).order_by(ProcessValue.id).all()
+    taken = {v.instrument_id for v in db.query(ProcessValue).filter(ProcessValue.field == NEW_DENSITY).all()}
+    plan: dict = {}
+    skipped = []
+    for row, instrument in found:
+        new, ok = density_from_kg_cm3(json.loads(row.value_json))
+        if not ok or row.instrument_id in taken:
+            skipped.append(json.loads(row.value_json))
+            continue
+        plan.setdefault(instrument.master_id, []).append((row, instrument, new))
+    changes = [(json.loads(row.value_json), new) for items in plan.values() for row, _, new in items]
+    result = {"found": len(found), "converted": len(changes), "skipped": skipped, "changes": changes, "applied": False}
+    if not apply or not plan:
+        return result
+    now = datetime.utcnow()
+    try:
+        for master_id, items in plan.items():
+            m = db.get(ProcessMaster, master_id)
+            base = m.version
+            _claim(db, m, base)                                              # earlier previews of this master become stale
+            batch = ProcessBatch(master_id=master_id, kind="unit conversion", status="applied", base_version=base,
+                                 iodb_sha256=m.iodb_sha256, template_version=m.template_version,
+                                 result_json=_j({"converted": len(items)}), created_by=user, applied_at=now)
+            db.add(batch)
+            db.flush()
+            for row, instrument, new in items:
+                db.add(ProcessHistory(master_id=master_id, batch_id=batch.id, tag=instrument.tag, field=NEW_DENSITY,
+                                      previous_json=row.value_json, new_json=_j(new), action="unit converted",
+                                      source_file=row.source_file, source_sheet=row.source_sheet, source_row=row.source_row,
+                                      source_revision=row.source_revision, uploaded_at=None, by=user, at=now))
+                row.field, row.value_json, row.updated_by, row.updated_at = NEW_DENSITY, _j(new), user, now
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {**result, "applied": True}
 
 
 # ── view and export ───────────────────────────────────────────────────────────────────────────────────────────

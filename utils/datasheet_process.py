@@ -135,7 +135,7 @@ _TRIPLE = {                                        # quantity -> (heading stem, 
 }
 _SINGLE = {
     "fluid": Rule("PROCESS FLUID"), "fluid/service": Rule("PROCESS FLUID"), "processfluid": Rule("PROCESS FLUID"),
-    "density": Rule("DENSITY (kg/cm3)", unit="kg/cm3"),
+    "density": Rule("DENSITY (kg/m3)", unit="kg/m3"),
     "specificgravity": Rule("SPECIFIC GRAVITY NORMAL"), "operatingspecificgravity": Rule("SPECIFIC GRAVITY NORMAL"),
     "operspecgravity": Rule("SPECIFIC GRAVITY NORMAL"),
     "viscosity": Rule("VISCOSITY (cP)", unit="cp"), "operviscosity": Rule("VISCOSITY (cP)", unit="cp"),

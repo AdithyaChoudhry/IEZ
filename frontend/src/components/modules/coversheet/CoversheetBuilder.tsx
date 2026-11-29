@@ -20,7 +20,7 @@ import { ModelPreview } from './TemplateCoverSheet';
 type Level = 'error' | 'warning' | 'info';
 interface Flag { level: Level; field: string; message: string }
 interface Rec {
-  id: string; document_number: string; document_name: string; document_description: string; revision: string;
+  id: string; document_number: string; client_document_number?: string; document_name: string; document_description: string; revision: string;
   document_type: string; discipline: string; source: string; method: string; edited: boolean; flags: Flag[];
   status: 'ok' | 'warning' | 'error'; original?: Record<string, string>;
 }
@@ -47,7 +47,7 @@ const SIG_KEYS = ['sig_prepared', 'sig_checked', 'sig_approved'] as const;
 const SIG_LABEL: Record<string, string> = { sig_prepared: 'Prepared By', sig_checked: 'Checked By', sig_approved: 'Approved By' };
 const PART_LABEL: Record<string, string> = { job_no: 'Job No.', project_no: 'Project', doc_code: 'Doc. Code', serial_no: 'Serial No.' };
 const METHOD: Record<string, string> = { excel: 'Excel worksheet', 'pdf-table': 'PDF tables', 'pdf-text': 'PDF text lines', ocr: 'OCR (scanned PDF)' };
-const COL_LABEL: Record<string, string> = { document_number: 'Document Number', document_name: 'Document Name', document_description: 'Description', revision: 'Revision', document_type: 'Document Type', discipline: 'Discipline' };
+const COL_LABEL: Record<string, string> = { document_number: 'Document Number', client_document_number: 'Client Document No.', document_name: 'Document Name', document_description: 'Description', revision: 'Revision', document_type: 'Document Type', discipline: 'Discipline' };
 const STORE = 'iez_cs_builder';
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const errText = (e: any, fb: string) => { const d = e?.response?.data?.detail; return typeof d === 'string' ? d : fb; };
@@ -139,6 +139,7 @@ export default function CoversheetBuilder() {
   const [q, setQ] = useState({ num: '', name: '', desc: '' });
   const [filter, setFilter] = useState('all');
   const [selectedId, setSelectedId] = useState('');
+  const [numberSource, setNumberSource] = useState<'own' | 'client'>('own');     // which number goes on the coversheet
   const [editing, setEditing] = useState<{ id: string; draft: Partial<Rec> } | null>(null);
   const [adding, setAdding] = useState<Partial<Rec> | null>(null);
   // stage 3
@@ -166,17 +167,25 @@ export default function CoversheetBuilder() {
       const s = JSON.parse(sessionStorage.getItem(STORE) || 'null');
       if (!s?.eid) return;
       if (s.vals) setVals(s.vals);
+      if (s.num === 'client') setNumberSource('client');
       api.get<Extraction>(`/coversheet/builder/mdl/${s.eid}`).then(r => { setMdl(r.data); if (s.sel) setSelectedId(s.sel); }).catch(() => sessionStorage.removeItem(STORE));
     } catch { /* optional */ }
   }, []);
-  useEffect(() => { try { if (mdl) sessionStorage.setItem(STORE, JSON.stringify({ eid: mdl.extraction_id, sel: selectedId, vals })); } catch { /* optional */ } }, [mdl, selectedId, vals]);
+  useEffect(() => { try { if (mdl) sessionStorage.setItem(STORE, JSON.stringify({ eid: mdl.extraction_id, sel: selectedId, vals, num: numberSource })); } catch { /* optional */ } }, [mdl, selectedId, vals, numberSource]);
 
   const selected = useMemo(() => mdl?.records.find(r => r.id === selectedId) || null, [mdl, selectedId]);
+  const hasClient = useMemo(() => !!mdl?.records.some(r => r.client_document_number), [mdl]);
+  // the choice exists only for a document that has two different numbers
+  const twoNumbers = !!selected?.client_document_number && selected.client_document_number !== selected.document_number;
+  const useClient = twoNumbers && numberSource === 'client';
+  const coverNumber = (useClient ? selected?.client_document_number : selected?.document_number) || '';
+  const editFields = (['document_number', ...(hasClient ? ['client_document_number'] : []), 'document_name', 'document_description', 'revision', 'document_type'] as const) as
+    ('document_number' | 'client_document_number' | 'document_name' | 'document_description' | 'revision' | 'document_type')[];
 
   // ── stage 1 ──
   const uploadMdl = async (f: File) => {
     setMdlBusy(true); setError(null); setSelectedId(''); setEditing(null); stale();
-    setMdl(null); setAdding(null); setVals(v => ({ ...v, revision: '' }));        // nothing of a replaced MDL stays selected
+    setMdl(null); setAdding(null); setNumberSource('own'); setVals(v => ({ ...v, revision: '' }));        // nothing of a replaced MDL stays selected
     try {
       const fd = new FormData(); fd.append('file', f);
       const r = await api.post<Extraction>('/coversheet/builder/mdl/extract', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
@@ -190,7 +199,7 @@ export default function CoversheetBuilder() {
   const rows = useMemo(() => {
     if (!mdl) return [];
     const n = q.num.toLowerCase(), m = q.name.toLowerCase(), d = q.desc.toLowerCase();
-    return mdl.records.filter(r => (!n || r.document_number.toLowerCase().includes(n)) && (!m || r.document_name.toLowerCase().includes(m))
+    return mdl.records.filter(r => (!n || r.document_number.toLowerCase().includes(n) || (r.client_document_number || '').toLowerCase().includes(n)) && (!m || r.document_name.toLowerCase().includes(m))
       && (!d || r.document_description.toLowerCase().includes(d))
       && (filter === 'all' || (filter === 'flagged' && r.status !== 'ok') || (filter === 'errors' && r.status === 'error')
         || (filter === 'dup' && r.flags.some(f => f.message.includes('appears'))) || (filter === 'edited' && r.edited) || filter === `t:${r.document_type}`));
@@ -253,7 +262,7 @@ export default function CoversheetBuilder() {
   const formData = () => {
     const fd = new FormData();
     fd.append('file', tplFile!);
-    fd.append('data', JSON.stringify({ extraction_id: mdl!.extraction_id, record_id: selectedId, sheet: analysis?.sheet, mapping: analysis!.fields,
+    fd.append('data', JSON.stringify({ extraction_id: mdl!.extraction_id, record_id: selectedId, number_source: useClient ? 'client' : 'own', sheet: analysis?.sheet, mapping: analysis!.fields,
       values: vals, clear_history: clearHistory, formats: [formats.xlsx && 'xlsx', formats.pdf && 'pdf'].filter(Boolean) }));
     for (const k of SIG_KEYS) if (sigs[k]) fd.append(k, sigs[k]!);
     return fd;
@@ -273,7 +282,7 @@ export default function CoversheetBuilder() {
       setDone(r.data);
     } catch (e: any) { setError(errText(e, 'Generation failed.')); }
     finally { setGenerating(false); }
-  }, [tplFile, mdl, selectedId, analysis, vals, clearHistory, formats, sigs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tplFile, mdl, selectedId, analysis, vals, clearHistory, formats, sigs, useClient]); // eslint-disable-line react-hooks/exhaustive-deps
   const onGenerate = () => { if (problems.length) return; runGenerate(); };
   const download = async (kind?: string) => {
     try {
@@ -324,7 +333,7 @@ export default function CoversheetBuilder() {
 
       {/* 2 ─ review + select */}
       <Stage n={2} title="Review and select the document" sub="Correct any extracted value before using it - flagged rows need a look" state={st(s2, s1)}
-        right={selected && <Badge variant={selected.status === 'error' ? 'error' : 'success'}>{selected.document_number}</Badge>}>
+        right={selected && <Badge variant={selected.status === 'error' ? 'error' : 'success'}>{coverNumber}</Badge>}>
         {mdl && (<>
           <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
             {([['num', 'Document number'], ['name', 'Document name'], ['desc', 'Description']] as const).map(([k, l]) => (
@@ -343,7 +352,7 @@ export default function CoversheetBuilder() {
               <table className="w-full text-xs min-w-[760px]">
                 <thead className="sticky top-0" style={{ background: 'var(--s2)' }}>
                   <tr className="text-left" style={{ color: 'var(--t2)' }}>
-                    <th className="px-2 py-2 w-8" /><th className="px-2">Document No.</th><th className="px-2">Document Name</th><th className="px-2">Description</th>
+                    <th className="px-2 py-2 w-8" /><th className="px-2">Document No.</th>{hasClient && <th className="px-2">Client Document No.</th>}<th className="px-2">Document Name</th><th className="px-2">Description</th>
                     <th className="px-2">Rev</th><th className="px-2">Type</th><th className="px-2">Status</th><th className="px-2 w-8" />
                   </tr>
                 </thead>
@@ -351,8 +360,8 @@ export default function CoversheetBuilder() {
                   {rows.slice(0, 300).map(r => editing?.id === r.id ? (
                     <tr key={r.id} style={{ borderTop: '1px solid var(--b1)', background: 'var(--em-dim)' }}>
                       <td />
-                      {(['document_number', 'document_name', 'document_description', 'revision', 'document_type'] as const).map(k => (
-                        <td key={k} className="px-1 py-1"><input className="w-full rounded px-1.5 py-1 text-xs" style={inpS} value={(editing.draft[k] ?? r[k]) as string}
+                      {editFields.map(k => (
+                        <td key={k} className="px-1 py-1"><input className="w-full rounded px-1.5 py-1 text-xs" style={inpS} aria-label={COL_LABEL[k]} value={(editing.draft[k] ?? r[k] ?? '') as string}
                           onChange={e => setEditing({ ...editing, draft: { ...editing.draft, [k]: e.target.value } })} /></td>))}
                       <td colSpan={2} className="px-1 whitespace-nowrap"><Button size="sm" onClick={saveEdit}>Save</Button> <button className="text-xs ml-1 underline" style={{ color: 'var(--t2)' }} onClick={() => setEditing(null)}>Cancel</button></td>
                     </tr>
@@ -361,6 +370,7 @@ export default function CoversheetBuilder() {
                       style={{ borderTop: '1px solid var(--b1)', background: r.id === selectedId ? 'var(--em-dim)' : undefined, color: 'var(--t1)' }}>
                       <td className="px-2 py-1.5"><input type="radio" checked={r.id === selectedId} readOnly aria-label={`Select ${r.document_number}`} /></td>
                       <td className="px-2 py-1.5 font-mono whitespace-nowrap" style={{ color: 'var(--t0)' }}>{r.document_number || <i style={{ color: 'var(--rose)' }}>missing</i>}</td>
+                      {hasClient && <td className="px-2 py-1.5 font-mono" style={{ color: r.client_document_number ? 'var(--t1)' : 'var(--t2)' }}>{r.client_document_number || '-'}</td>}
                       <td className="px-2 py-1.5">{r.document_name || <i style={{ color: 'var(--rose)' }}>missing</i>}</td>
                       <td className="px-2 py-1.5" style={{ color: r.document_description ? 'var(--t1)' : 'var(--t2)' }}>{r.document_description || '-'}</td>
                       <td className="px-2 py-1.5">{r.revision || '-'}</td>
@@ -371,12 +381,12 @@ export default function CoversheetBuilder() {
                   {adding && (
                     <tr style={{ borderTop: '1px solid var(--b1)', background: 'var(--s1)' }}>
                       <td />
-                      {(['document_number', 'document_name', 'document_description', 'revision', 'document_type'] as const).map(k => (
+                      {editFields.map(k => (
                         <td key={k} className="px-1 py-1"><input className="w-full rounded px-1.5 py-1 text-xs" style={inpS} placeholder={COL_LABEL[k]} value={(adding[k] as string) || ''}
                           onChange={e => setAdding({ ...adding, [k]: e.target.value })} /></td>))}
                       <td colSpan={2} className="px-1 whitespace-nowrap"><Button size="sm" onClick={saveAdd}>Add</Button> <button className="text-xs ml-1 underline" style={{ color: 'var(--t2)' }} onClick={() => setAdding(null)}>Cancel</button></td>
                     </tr>)}
-                  {!rows.length && <tr><td colSpan={8} className="p-4 text-center" style={{ color: 'var(--t2)' }}>No documents match.</td></tr>}
+                  {!rows.length && <tr><td colSpan={hasClient ? 9 : 8} className="p-4 text-center" style={{ color: 'var(--t2)' }}>No documents match.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -391,11 +401,22 @@ export default function CoversheetBuilder() {
               <p className="eyebrow mb-2">Selected document · source of the coversheet</p>
               <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-sm" style={{ color: 'var(--t1)' }}>
                 <dt style={{ color: 'var(--t2)' }}>Number</dt><dd className="font-mono" style={{ color: 'var(--t0)' }}>{selected.document_number || '—'}</dd>
+                {selected.client_document_number && <><dt style={{ color: 'var(--t2)' }}>Client number</dt><dd className="font-mono" style={{ color: 'var(--t0)' }}>{selected.client_document_number}</dd></>}
                 <dt style={{ color: 'var(--t2)' }}>Name</dt><dd style={{ color: 'var(--t0)' }}>{selected.document_name || '—'}</dd>
                 <dt style={{ color: 'var(--t2)' }}>Description</dt><dd>{selected.document_description || <span style={{ color: 'var(--t2)' }}>not in the MDL</span>}</dd>
                 {selected.revision && <><dt style={{ color: 'var(--t2)' }}>MDL revision</dt><dd>{selected.revision}</dd></>}
                 <dt style={{ color: 'var(--t2)' }}>Source</dt><dd>{selected.source}{selected.edited ? ' · corrected by you' : ''}</dd>
               </dl>
+              {twoNumbers && (
+                <fieldset className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm" style={{ color: 'var(--t0)' }} data-testid="number-source">
+                  <legend className="sr-only">Number printed on the coversheet</legend>
+                  <span className="font-semibold">Number printed on the coversheet:</span>
+                  {([['own', selected.document_number], ['client', selected.client_document_number!]] as const).map(([k, v]) => (
+                    <label key={k} className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="radio" name="number-source" checked={(useClient ? 'client' : 'own') === k} onChange={() => { setNumberSource(k); stale(); }} />
+                      {k === 'own' ? 'Document number' : 'Client number'} <span className="font-mono text-xs" style={{ color: 'var(--t1)' }}>{v}</span>
+                    </label>))}
+                </fieldset>)}
               {selected.flags.filter(f => f.message !== 'Corrected by the user').map(f => (
                 <p key={f.message} className="text-xs mt-1 flex gap-1.5" style={{ color: f.level === 'error' ? 'var(--rose)' : f.level === 'warning' ? 'var(--gold)' : 'var(--t2)' }}>
                   <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{f.message}</p>))}

@@ -482,3 +482,115 @@ def test_validation_errors(client):
     assert client.post(f"{URL}/template/analyze", files={"file": ("t.pdf", b"%PDF-broken")}).status_code == 422
     r = client.post(f"{URL}/template/analyze", files={"file": ("t.xlsx", tpl)}, data={"kind": "pdf"})
     assert r.status_code == 400 and "PDF template was selected" in r.json()["detail"]
+
+
+# ── layouts seen in real project MDLs (synthetic data) ──────────────────────────────────────────────────────
+def book(sheets: dict, struck=(), hidden=()) -> bytes:
+    """{sheet name: rows}; `struck` / `hidden`: 1-based rows of the first sheet."""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for name, rows in sheets.items():
+        ws = wb.create_sheet(name)
+        for r in rows:
+            ws.append(list(r))
+    first = wb.worksheets[0]
+    for n in struck:
+        for cell in first[n]:
+            cell.font = openpyxl.styles.Font(strike=True)
+    for n in hidden:
+        first.row_dimensions[n].hidden = True
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def test_wabag_number_is_the_document_number_and_the_client_number_is_kept():
+    data = book({"MDL": [["MASTER DOCUMENT LIST"], ["S.No.", "WABAG Doc No.", "Client Document No.", "Document Description", "Catg."],
+                         [1, "10P900-B0001-001", "AB/WBS-1/PR/0001", "Process Design", "A"],
+                         [2, "10P900-B0001-002", None, "Hydraulic Design", "G"],
+                         [3, None, "AB/WBS-1/PR/0003", "Client only document", "A"],
+                         ["B", "PROCESS", None, None, None]]})
+    res = MX.extract(data, "m.xlsx")
+    r = res["records"]
+    assert [x["document_number"] for x in r] == ["10P900-B0001-001", "10P900-B0001-002", "AB/WBS-1/PR/0003"]
+    assert [x["client_document_number"] for x in r] == ["AB/WBS-1/PR/0001", "", "AB/WBS-1/PR/0003"]
+    assert r[0]["document_type"] == "A" and r[0]["status"] == "ok"
+    assert r[2]["status"] == "warning" and any("client document number is used" in f["message"] for f in r[2]["flags"])
+
+
+def test_headings_without_spaces_and_repeated_headings():
+    data = book({"Master Document List ": [["S.No", "Wabag Document Number", "DocumentDescription", "Category"],
+                                           ["Process - Document List"], [1, "10P900-B0012-001", "Process Description", "A"],
+                                           ["S.No", "Wabag Document Number", "DocumentDescription", "Category"],
+                                           [2, "10P900-B0001-001", "Process Calculation", "A"]]})
+    res = MX.extract(data, "m.xlsx")
+    assert [x["document_name"] for x in res["records"]] == ["Process Description", "Process Calculation"]
+
+
+def test_a_title_block_that_looks_like_a_header_is_not_used():
+    data = book({"List": [["Internal Document No.", None, "Document Title XXXXXXXXXXX", None, None, "Rev"], ["XXXXXX-XXX", None, None, None, None, "X"],
+                          ["Sr. No.", "Client document No.", "WABAG/PARTNER document No.", "Discipline", "Document Description", "Latest Rev."],
+                          [1, "ZZ2-PJV-LST-0001", "10P900-A0001-W-0001", "General", "Master List", "B"],
+                          [2, "ZZ2-PJV-LST-0002", "10P900-A0001-W-0002", "General", "Vendor Register", None]]})
+    res = MX.extract(data, "m.xlsx")
+    assert res["header_row"] == 3
+    r = res["records"][0]
+    assert (r["document_number"], r["client_document_number"], r["revision"], r["discipline"]) == \
+        ("10P900-A0001-W-0001", "ZZ2-PJV-LST-0001", "B", "General")
+
+
+def test_struck_through_and_hidden_rows_are_read_and_flagged():
+    rows = [["S.No", "Document Number", "Document Description"]] + [[i, f"10P900-A000{i}-001", f"Doc {i}"] for i in range(1, 5)]
+    res = MX.extract(book({"MDL": rows}, struck=[3], hidden=[4]), "m.xlsx")
+    flags = [" ".join(f["message"] for f in x["flags"]) for x in res["records"]]
+    assert "Struck through" in flags[1] and res["records"][1]["status"] == "warning"
+    assert "hidden row" in flags[2] and res["records"][2]["status"] == "ok"
+    assert "Struck" not in flags[0] + flags[3] and len(res["notes"]) == 2
+
+
+def test_a_visible_list_wins_over_a_hidden_older_one():
+    head = ["Document Number", "Document Description"]
+    wb = openpyxl.load_workbook(io.BytesIO(book({"Old MDL": [head] + [[f"10P900-A0001-00{i}", "old"] for i in range(1, 6)],
+                                                   "Current": [head, ["10P900-A0001-101", "current"]]})))
+    wb["Old MDL"].sheet_state = "hidden"
+    wb.active = 1
+    b = io.BytesIO()
+    wb.save(b)
+    assert MX.extract(b.getvalue(), "m.xlsx")["sheet"] == "Current"
+
+
+def test_pdf_table_with_an_empty_client_column():
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+    b = io.BytesIO()
+    rows = [["S.No.", "WABAG Doc No.", "Client Document No.", "Document Description", "Catg."]] + \
+        [[str(i), f"10P900-D0015-{i:03d}", "", f"P and I Diagram {i}", "A"] for i in range(1, 8)]
+    t = Table(rows)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.6, "black")]))
+    SimpleDocTemplate(b, pagesize=A4).build([t])
+    res = MX.extract(b.getvalue(), "m.pdf")
+    assert res["method"] == "pdf-table" and len(res["records"]) == 7
+    assert res["records"][0]["document_number"] == "10P900-D0015-001" and res["records"][0]["client_document_number"] == ""
+
+
+@pytest.mark.parametrize("number,expected", [
+    ("PC286-10P195-I0003-100", {"job_no": "PC286", "project_no": "10P195", "doc_code": "I0003", "serial_no": "100"}),
+    ("10P900-B0012-001", {"job_no": "", "project_no": "10P900", "doc_code": "B0012", "serial_no": "001"}),
+    ("10P900-A0001-W-0001", None), ("10P900-C0005-607-A", None), ("710P900-C0006-017", None), ("ZZ1-ABC-DBR-GEN-DE-00001", None)])
+def test_numbers_are_only_split_into_boxes_when_they_fit(number, expected):
+    from utils.coversheet_excel_fill import split_for_boxes
+    assert split_for_boxes(number) == expected
+
+
+def test_the_client_number_can_be_chosen_for_the_coversheet(client):
+    data = book({"MDL": [["WABAG Doc No.", "Client Document No.", "Document Description"],
+                         ["10P900-B0001-001", "AB/PR/0001", "Process Design"], ["10P900-B0001-002", None, "Hydraulics"]]})
+    res = extract(client, data, "m.xlsx")
+    first, second = res["records"]
+    body = {"extraction_id": res["extraction_id"], "record_id": first["id"]}
+    assert CB._resolve(7, body)[0]["document_number"] == "10P900-B0001-001"
+    assert CB._resolve(7, {**body, "number_source": "client"})[0]["document_number"] == "AB/PR/0001"
+    with pytest.raises(Exception) as err:
+        CB._resolve(7, {**body, "record_id": second["id"], "number_source": "client"})
+    assert "no client document number" in str(err.value.detail)
+    r = client.put(f"{URL}/mdl/{res['extraction_id']}/records/{second['id']}", json={"client_document_number": "AB/PR/0002"})
+    assert r.status_code == 200 and r.json()["record"]["client_document_number"] == "AB/PR/0002"

@@ -4,7 +4,11 @@ coversheet_mdl_extract.py - read a Master Document List (Excel or PDF) for the C
 Used only by routers/coversheet_builder.py. The project MDL register (utils/mdl_parser.py,
 services/mdl_service.py) is not touched.
 
-    Excel (.xlsx / .xlsm / .xls)  header row found by NAME (synonyms + fuzzy matching), never by position
+    Excel (.xlsx / .xlsm / .xls)  header row found by NAME (synonyms + fuzzy matching), never by position; among several
+                                  possible header rows the one with real document numbers under it is used
+    Two number columns            the WABAG / contractor number is the document number, the client's number is kept
+                                  beside it; a row that only has the client number uses it and says so
+    Struck-through / hidden rows  read, and flagged
     PDF with a text layer         tables page by page; continued tables and repeated headers handled;
                                   falls back to text lines when no table header is found
     Scanned PDF                   OCR (tesseract) of the page images, then the text-line rules
@@ -20,9 +24,12 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import zipfile
 from typing import Any, Optional
+from xml.etree import ElementTree
 
-FIELDS = ("document_number", "document_name", "document_description", "revision", "document_type", "discipline")
+FIELDS = ("document_number", "client_document_number", "document_name", "document_description", "revision", "document_type",
+          "discipline")
 
 SYNONYMS: dict[str, tuple[str, ...]] = {
     "document_number": ("doc no", "document no", "document number", "doc number", "drawing no", "drawing number", "dwg no",
@@ -38,7 +45,7 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "revision": ("rev", "revision", "rev no", "revision no", "revision number", "current rev", "current revision",
                  "latest rev", "latest revision", "rev status"),
     "document_type": ("doc type", "document type", "type", "category", "doc category", "document category",
-                      "doc class", "document class", "class"),
+                      "doc class", "document class", "class", "catg", "doc catg", "approval catg"),
     "discipline": ("discipline", "dept", "department"),
 }
 _PRIORITY = ("document_number", "document_name", "document_description", "revision", "document_type", "discipline")
@@ -72,7 +79,7 @@ def clean(value: Any) -> str:
 
 def header_field(text: Any) -> tuple[Optional[str], int]:
     """(field, score) for a header cell. Exact synonym 100; all words of a multi-word synonym present 92; fuzzy >= 88."""
-    n = norm(text)
+    n = norm(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(text or "")))          # "DocumentDescription" -> "document description"
     if not n or len(n) > 60:
         return None, 0
     toks = n.split()
@@ -108,15 +115,41 @@ def header_field(text: Any) -> tuple[Optional[str], int]:
     return best
 
 
+def _number_rank(header: str) -> int:
+    """Which of several number columns is the document's own number: WABAG, then contractor, then unqualified, then client."""
+    t = set(header.split())
+    if "wabag" in t:
+        return 4
+    if "contractor" in t:
+        return 3
+    if "client" in t:
+        return 0
+    return 1 if "vendor" in t else 2
+
+
 def detect_header(row: list[Any]) -> Optional[dict[str, int]]:
     """{field: column index} when the row is a document-list header (needs a number column and a name/description)."""
     cand: list[tuple[int, str, int]] = []
+    numbers: list[tuple[int, int, int, bool]] = []                        # (rank, score, column, is the client's)
     for i, cell in enumerate(row):
         f, sc = header_field(cell)
-        if f:
+        if f == "document_number":
+            n = norm(cell)
+            numbers.append((_number_rank(n), sc, i, "client" in n.split()))
+        elif f:
+            if f == "revision" and {"latest", "current"} & set(norm(cell).split()):
+                sc += 5
             cand.append((sc, f, i))
     cols: dict[str, int] = {}
     used: set[int] = set()
+    if numbers:
+        numbers.sort(key=lambda x: (-x[0], -x[1], x[2]))
+        cols["document_number"] = numbers[0][2]
+        used.add(numbers[0][2])
+        client = next((x for x in numbers[1:] if x[3]), None)
+        if client:
+            cols["client_document_number"] = client[2]
+            used.add(client[2])
     for sc, f, i in sorted(cand, key=lambda x: (-x[0], _PRIORITY.index(x[1]))):
         if f not in cols and i not in used:
             cols[f] = i
@@ -124,6 +157,14 @@ def detect_header(row: list[Any]) -> Optional[dict[str, int]]:
     if "document_number" in cols and ("document_name" in cols or "document_description" in cols):
         return cols
     return None
+
+
+def is_doc_code(text: str) -> bool:
+    """A value that is clearly a document number (not a serial number, a date or a word): used to choose between columns."""
+    t = text.strip()
+    if not looks_doc_no(t) or len(t) < 4 or re.match(r"\d{4}-\d{2}-\d{2}", t) or re.fullmatch(r"[\d.,]+", t):
+        return False
+    return bool(re.search(r"[A-Za-z]", t)) or len(re.findall(r"[-/_]", t)) >= 2
 
 
 def looks_doc_no(text: str) -> bool:
@@ -183,16 +224,32 @@ def reflag(r: dict, counts: Optional[dict[str, int]] = None, name_from_descripti
     return r
 
 
+_CLIENT_ONLY = "No WABAG / contractor document number in this row - the client document number is used"
+_STRUCK = "Struck through in the MDL - it may be deleted; check before using it"
+_HIDDEN = "In a hidden row of the MDL sheet"
+
+
+def _use_client_number(vals: dict[str, str]) -> Optional[dict]:
+    """A row with only the client's number is still a document: that number is used, and the record says so."""
+    own, client = vals.get("document_number", ""), vals.get("client_document_number", "")
+    if not looks_doc_no(own) and is_doc_code(client):
+        vals["document_number"] = client
+        return {"level": "warning", "field": "document_number", "message": _CLIENT_ONLY, "kind": "method"}
+    return None
+
+
 def _from_rows(rows: list[list[Any]], cols: dict[str, int], source: str, method: str,
-               method_flag: Optional[dict] = None) -> tuple[list[dict], int]:
+               method_flag: Optional[dict] = None, struck: Optional[set] = None, hidden: Optional[set] = None,
+               first_row: int = 1) -> tuple[list[dict], int]:
     """Records from data rows under a header. Rows without a document number are headings / notes."""
     out, skipped = [], 0
     width = max(cols.values()) + 1
-    for row in rows:
+    for offset, row in enumerate(rows):
         row = list(row) + [None] * max(0, width - len(row))
         vals = {f: clean(row[i]) for f, i in cols.items()}
         if detect_header(row):
             continue                                            # a repeated header (continued table)
+        fallback = _use_client_number(vals)
         dn = vals.get("document_number", "")
         if not dn:
             if any(clean(v) for v in row):
@@ -201,7 +258,13 @@ def _from_rows(rows: list[list[Any]], cols: dict[str, int], source: str, method:
         if not looks_doc_no(dn) and not (vals.get("document_name") or vals.get("document_description")):
             skipped += 1
             continue
-        out.append(_record(vals, source, method, [method_flag] if method_flag else None))
+        flags = [f for f in (method_flag, fallback) if f]
+        number = first_row + offset
+        if struck and number in struck:
+            flags.append({"level": "warning", "field": "", "message": _STRUCK, "kind": "method"})
+        if hidden and number in hidden:
+            flags.append({"level": "info", "field": "", "message": _HIDDEN, "kind": "method"})
+        out.append(_record(vals, source, method, flags))
     return out, skipped
 
 
@@ -233,14 +296,19 @@ def _column_report(cols: dict[str, int], headers: list[Any], name_from_descripti
 
 
 # ── Excel ─────────────────────────────────────────────────────────────────────
-def _excel_sheets(data: bytes, ext: str) -> list[tuple[str, list[list[Any]]]]:
+MAX_ROWS, MAX_COLS = 20000, 60
+
+
+def _excel_sheets(data: bytes, ext: str) -> list[dict]:
+    """[{name, rows, struck: {row: {column index}}, visible, path}] - cell values, plus which cells are struck through."""
     if ext == "xls":
         try:
             import xlrd
             book = xlrd.open_workbook(file_contents=data)
         except Exception as exc:
             raise MdlExtractError(f"The .xls file could not be opened: {exc}")
-        return [(sh.name, [sh.row_values(r) for r in range(min(sh.nrows, 20000))]) for sh in book.sheets()]
+        return [{"name": sh.name, "rows": [sh.row_values(r) for r in range(min(sh.nrows, MAX_ROWS))], "struck": {},
+                 "visible": not getattr(sh, "visibility", 0), "path": None} for sh in book.sheets()]
     try:
         import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -248,39 +316,88 @@ def _excel_sheets(data: bytes, ext: str) -> list[tuple[str, list[list[Any]]]]:
         raise MdlExtractError(f"The Excel file could not be opened (it may be corrupted or password protected): {exc}")
     out = []
     for ws in wb.worksheets:
-        rows = [list(r) for r in ws.iter_rows(max_row=20000, max_col=60, values_only=True)]
-        out.append((ws.title, rows))
+        rows, struck = [], {}
+        for number, cells in enumerate(ws.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLS), start=1):
+            values = []
+            for i, cell in enumerate(cells):
+                value = cell.value
+                values.append(value)
+                if value is not None and getattr(getattr(cell, "font", None), "strike", False):
+                    struck.setdefault(number, set()).add(i)
+            rows.append(values)
+        out.append({"name": ws.title, "rows": rows, "struck": struck, "visible": ws.sheet_state == "visible",
+                    "path": getattr(ws, "_worksheet_path", None)})
     wb.close()
     return out
 
 
-def extract_excel(data: bytes, filename: str) -> dict:
-    ext = filename.rsplit(".", 1)[-1].lower()
-    sheets = _excel_sheets(data, ext)
-    ordered = sorted(sheets, key=lambda s: (s[0].strip().lower() == "cover", "mdl" not in s[0].lower()))
+def _hidden_rows(data: bytes, path: Optional[str]) -> set[int]:
+    """Row numbers marked hidden in one worksheet (streamed from the file; empty if it cannot be told)."""
+    if not path:
+        return set()
+    out: set[int] = set()
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z, z.open(path) as f:
+            number = 0
+            for _event, el in ElementTree.iterparse(f):
+                if el.tag.endswith("}row"):
+                    number = int(el.get("r") or number + 1)
+                    if el.get("hidden") in ("1", "true"):
+                        out.add(number)
+                    el.clear()
+    except Exception:
+        return set()
+    return out
+
+
+def _find_list(sheets: list[dict]) -> Optional[tuple]:
+    """
+    The sheet and header row of the document list. Title blocks can look like a header, so every candidate is judged by what
+    is under it: first the number of rows holding a real document number, then a visible sheet, an "MDL" name, more columns.
+    """
     best = None
-    for name, rows in ordered:
+    for sheet in sheets:
+        name = sheet["name"]
         if name.strip().lower() == "cover":
             continue
+        rows = sheet["rows"]
         for i, row in enumerate(rows[:40]):
             cols = detect_header(row)
-            if cols:
-                score = len(cols) + (5 if "mdl" in name.lower() else 0)
-                if best is None or score > best[0]:
-                    best = (score, name, i, cols, rows)
-                break
+            if not cols:
+                continue
+            records, _ = _from_rows(rows[i + 1:], cols, name, "excel")
+            real = sum(1 for r in records if is_doc_code(r["document_number"]))
+            score = (real > 0, sheet["visible"], real, "mdl" in name.lower(), bool(records), len(cols))
+            if best is None or score > best[0]:
+                best = (score, sheet, i, cols)
+    return best
+
+
+def extract_excel(data: bytes, filename: str) -> dict:
+    ext = filename.rsplit(".", 1)[-1].lower()
+    best = _find_list(_excel_sheets(data, ext))
     if best is None:
         raise MdlExtractError("No document list was found: no sheet has a header row with a document-number column and a "
                               "document name / title / description column. Check the file, or add the documents manually.")
-    _, sheet, hi, cols, rows = best
-    records, skipped = _from_rows(rows[hi + 1:], cols, f"{sheet}", "excel")
+    _, sheet_info, hi, cols = best
+    sheet, rows = sheet_info["name"], sheet_info["rows"]
+    keys = {i for f, i in cols.items() if f in ("document_number", "client_document_number", "document_name", "document_description")}
+    struck = {n for n, columns in sheet_info["struck"].items() if columns & keys}
+    hidden = _hidden_rows(data, sheet_info["path"])
+    records, skipped = _from_rows(rows[hi + 1:], cols, f"{sheet}", "excel", struck=struck, hidden=hidden, first_row=hi + 2)
     if not records:
         raise MdlExtractError(f"Sheet '{sheet}' has the document-list columns but no rows with a document number.")
+    notes = []
+    for message, text in ((_STRUCK, "struck through (possibly deleted)"), (_HIDDEN, "in hidden rows of the sheet"),
+                          (_CLIENT_ONLY, "listed with a client document number only")):
+        n = sum(1 for r in records if any(f["message"] == message for f in r["flags"]))
+        if n:
+            notes.append(f"{n} document(s) are {text}.")
     nfd = _apply_name_rule(records, cols)
     finalize(records, nfd)
     return {"source_type": "excel", "file_name": filename, "sheet": sheet, "header_row": hi + 1, "pages": None,
             "method": "excel", "columns": _column_report(cols, rows[hi], nfd), "name_from_description": nfd,
-            "records": records, "rows_ignored": skipped, "notes": []}
+            "records": records, "rows_ignored": skipped, "notes": notes}
 
 
 # ── PDF ───────────────────────────────────────────────────────────────────────
@@ -414,6 +531,7 @@ def extract_pdf(data: bytes, filename: str) -> dict:
                     vals = {f: row[i] for f, i in header_cols.items()}
                     if detect_header(row):
                         continue
+                    fallback = _use_client_number(vals)
                     if not vals.get("document_number"):
                         txt = [v for v in (vals.get("document_name"), vals.get("document_description")) if v]
                         other = [c for j, c in enumerate(row) if c and j not in header_cols.values()]
@@ -434,7 +552,7 @@ def extract_pdf(data: bytes, filename: str) -> dict:
                     if not looks_doc_no(vals["document_number"]):
                         skipped += 1
                         continue
-                    prev = _record(vals, f"page {pno}", "pdf-table")
+                    prev = _record(vals, f"page {pno}", "pdf-table", [fallback] if fallback else None)
                     records.append(prev)
     method = "pdf-table"
     nfd = False

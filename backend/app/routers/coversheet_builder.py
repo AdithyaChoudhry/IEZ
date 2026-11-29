@@ -126,7 +126,7 @@ def mdl_get(eid: str, user: User = Depends(get_current_user)):
     return _load(user.id, eid)
 
 
-_EDITABLE = ("document_number", "document_name", "document_description", "revision", "document_type", "discipline")
+_EDITABLE = MX.FIELDS
 
 
 @router.put("/mdl/{eid}/records/{rid}")
@@ -240,6 +240,12 @@ def _resolve(user_id, body: dict) -> tuple[dict, dict]:
     if rec.get("status") == "error":
         raise HTTPException(409, "The selected document is incomplete (" + "; ".join(
             f["message"] for f in rec["flags"] if f["level"] == "error") + "). Correct it in the review table first.")
+    if body.get("number_source") == "client":                  # the user chose the client's number for this coversheet
+        client = str(rec.get("client_document_number") or "").strip()
+        if not client:
+            raise HTTPException(422, "The selected document has no client document number in the MDL.")
+        same = sum(1 for r in data["records"] if str(r.get("client_document_number") or "").strip().lower() == client.lower())
+        return {**rec, "document_number": client}, {"duplicate": same > 1}
     counts = _counts(data["records"])
     return rec, {"duplicate": counts.get(rec["document_number"].strip().lower(), 0) > 1}
 

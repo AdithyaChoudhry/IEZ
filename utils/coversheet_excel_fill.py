@@ -87,6 +87,24 @@ def _typed(existing, text: str):
     return text
 
 
+_PROJECT_NO = re.compile(r"\d{2}P\d{3}")                      # a WABAG project number such as 10P195
+
+
+def split_for_boxes(number: str) -> Optional[dict]:
+    """
+    The values of the Job No. | Project | Doc. Code | Serial No. boxes, or None when the number cannot be placed safely.
+    JOB-PROJECT-CODE-SERIAL fills all four. PROJECT-CODE-SERIAL (10P900-B0012-001) has no job number: that box is emptied.
+    Any other number that starts with the project number (10P900-A0001-W-0001) would land in the wrong boxes: None.
+    """
+    from .mdl_parser import split_document_number
+    parts = [p.strip() for p in str(number).strip().split("-")]
+    if len(parts) == 3 and _PROJECT_NO.fullmatch(parts[0]) and re.fullmatch(r"[A-Z]{1,3}\d{2,4}", parts[1]) \
+            and re.fullmatch(r"\d{3,4}", parts[2]):
+        return {"job_no": "", "project_no": parts[0], "doc_code": parts[1], "serial_no": parts[2]}
+    split = split_document_number(number)
+    return None if split and _PROJECT_NO.fullmatch(split["job_no"]) else split
+
+
 def confirmed_targets(field_map: dict) -> list[dict]:
     return [t for t in (field_map.get("targets") or []) if t.get("confirmed") and t.get("cell")]
 
@@ -144,15 +162,16 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
         put(cell, number)
     parts = confirmed_parts(fm)
     if parts:
-        from .mdl_parser import split_document_number
-        split = split_document_number(number)
+        split = split_for_boxes(number)
         if not split:
             raise FillError(
                 f"The document number '{number}' does not follow JOB-PROJECT-CODE-SERIAL, but the template "
                 "splits the number over separate boxes. Map the document number to a single cell instead.")
         for key in NUMBER_PARTS:
-            if key in parts:
-                put(_writable(ws, sh, parts[key]["cell"]), _typed(ws[parts[key]["cell"]].value, split[key]))
+            if key in parts:                     # an empty part also replaces whatever the template had in the box
+                put(_writable(ws, sh, parts[key]["cell"]), _typed(ws[parts[key]["cell"]].value, split[key]) or None)
+        if not split["job_no"] and "job_no" in parts:
+            warnings.append(f"The document number '{number}' has no job number: the Job No. box is left empty.")
         missing = [PART_LABELS[k] for k in NUMBER_PARTS if k not in parts]
         if missing:
             warnings.append("Not written (no confirmed box): " + ", ".join(missing))

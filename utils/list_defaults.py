@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .cable_scope import category as status_category, key as status_key
+
 # A filter option that stands for empty cells (so blanks can be included/excluded explicitly).
 BLANK_TOKEN = "(blank)"
 
@@ -44,13 +46,17 @@ DEFAULT_COLUMNS: dict[str, list[str]] = {
 
 # mode "include_only": exactly these values are selected (everything else is deselected).
 # mode "exclude":      every value is selected EXCEPT these (blank cells stay included).
+# mode "not_deleted":  every status is selected except the deleted ones ("DELETED", "DELETED IN REV 2" ...); blanks stay included.
 DEFAULT_FILTERS: dict[str, list[dict[str, Any]]] = {
     "instrument_list": [
-        {"column": "SIGNAL I/O TYPE", "mode": "include_only", "values": ["AI", "AO", "DI", "DO"]},
+        # "-" is the signal type of mechanical instruments (gauges, level gauges, local indicators): they belong in the list
+        {"column": "SIGNAL I/O TYPE", "mode": "include_only", "values": ["AI", "AO", "DI", "DO", "-"]},
         {"column": "SUB SYSTEM", "mode": "exclude", "values": ["MCC", "VFD", "VENDOR PLC"]},
+        {"column": "STATUS", "mode": "not_deleted", "values": ["DELETED"], "also": ["CURRENT STATUS", "TAG STATUS"]},
     ],
     "io_list": [
         {"column": "SIGNAL I/O TYPE", "mode": "exclude", "values": ["-"]},
+        {"column": "STATUS", "mode": "not_deleted", "values": ["DELETED"], "also": ["CURRENT STATUS", "TAG STATUS"]},
     ],
 }
 
@@ -121,7 +127,7 @@ def build_list_defaults(list_type: str, df) -> dict[str, Any]:
     summary: list[dict[str, Any]] = []
     index = _column_index(columns)
     for spec in DEFAULT_FILTERS[list_type]:
-        hits = index.get(norm_key(spec["column"]))
+        hits = next((index[norm_key(n)] for n in [spec["column"], *spec.get("also", [])] if norm_key(n) in index), None)
         if not hits:
             warnings.append(f"Default filter column not found in uploaded IODB: {spec['column']}")
             continue
@@ -133,6 +139,12 @@ def build_list_defaults(list_type: str, df) -> dict[str, Any]:
         listed = {norm_key(v) for v in spec["values"]}
         if spec["mode"] == "include_only":
             selected = [v for v in uniques if norm_key(v) in listed]
+        elif spec["mode"] == "not_deleted":
+            selected = [v for v in uniques if status_category(status_key(v)) != "deleted"]
+            if len(selected) == len(uniques):
+                continue                                          # nothing is deleted: no filter to show
+            if has_blank:
+                selected.append(BLANK_TOKEN)
         else:
             selected = [v for v in uniques if norm_key(v) not in listed]
             if has_blank:

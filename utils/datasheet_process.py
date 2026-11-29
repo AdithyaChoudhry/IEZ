@@ -112,6 +112,37 @@ def _split_label(text: str) -> tuple[str, Optional[str]]:
     return re.sub(r"[^a-z&/]", "", name.lower()), (units[-1] if units else None)
 
 
+# IODB range / set point columns and the IODB column that states their unit
+_IODB_UNIT_COLUMNS = {
+    "calibration range": ("calibration unit",), "inst range": ("inst range unit",), "instrument range": ("instrument range unit", "inst range unit"),
+    "process range": ("process unit of measurement",), "set point for alarm low low": ("alarm uom",), "set point for alarm low": ("alarm uom",),
+    "set point for alarm high": ("alarm uom",), "set point for alarm high high": ("alarm uom",),
+}
+
+
+def iodb_unit_clash(row: Any, iodb_column: str, header: str, sub: str = "") -> Optional[tuple[str, str]]:
+    """
+    -> (IODB unit, datasheet unit) when the IODB states a unit for `iodb_column` that is not the unit of the datasheet column:
+    the number must not be written there. None when they agree, or either of them states no unit.
+    """
+    flat = lambda t: re.sub(r"\s+", " ", str(t)).strip().casefold()
+    wanted = _IODB_UNIT_COLUMNS.get(flat(iodb_column))
+    column_unit = _split_label(header)[1] or (_split_label(sub)[1] if sub else None)
+    if not wanted or not column_unit or row is None:
+        return None
+    by_name = {flat(c): c for c in row.index}
+    unit_column = next((by_name[n] for n in wanted if n in by_name), None)
+    if unit_column is None:
+        return None
+    stated = str(row.get(unit_column)).strip()
+    if stated.casefold() in ("", "-", "--", "na", "n/a", "nan", "none", "tba", "tbd"):
+        return None
+    have, want = parse_unit(stated), parse_unit(column_unit)
+    if have[0] == want[0] and not (have[1] and want[1] and have[1] != want[1]):
+        return None
+    return stated, column_unit
+
+
 # ── rules: datasheet column -> PROCESS_DB heading ──────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class Rule:

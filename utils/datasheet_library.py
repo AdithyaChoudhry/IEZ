@@ -889,7 +889,11 @@ def validate(template_id: str, iodb_bytes: bytes, tags: list[str], overrides: di
         by_col: dict[str, list[str]] = {}
         for g in gaps:
             by_col.setdefault(g["label"], []).append(g["tag"])
+        left_out = {label: {c[0] for c in items} for label, items in (lc.ctx.unit_clashes or {}).items()}
         for lab, ts in by_col.items():
+            ts = [x for x in ts if x not in left_out.get(lab, ())]          # those are reported as a unit mismatch
+            if not ts:
+                continue
             where = "the Process DB or the IODB" if process is not None and lab in lc.ctx.process_report.sources else "the IODB"
             add("REVIEW", "MISSING_TAG_DATA", f"'{lab}' is not in {where} for {len(ts)} tag(s): {', '.join(ts[:8])}"
                 f"{' …' if len(ts) > 8 else ''} - enter it in the annexure table below or leave it blank on purpose.", field=lab)

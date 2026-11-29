@@ -59,6 +59,17 @@ interface IodbAnalysis { groups: IodbGroup[]; rows: number; supported: number; u
 /** Saved workflows made before only physical instruments were listed may hold software tags: they are not restored. */
 const ELIGIBILITY_VERSION = 3;
 const NO_ELIGIBLE = 'No eligible physical instrument tags were found for the selected instrument type. Associated SOFT signals, DELETED records and non-applicable I/O classifications have been excluded.';
+/** The files chosen on this page, kept while iEZ stays open (e.g. a visit to the approval queue and back). A reload clears them. */
+const kept: { owner?: string; iodb: File | null; process: File | null; sop: File | null; cover: File | null } =
+  { iodb: null, process: null, sop: null, cover: null };
+/** A server or network error as one line of text, whatever shape it arrives in. */
+const errText = (e: any, fallback: string): string => {
+  const d = e?.response?.data?.detail;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d) && d.length) return d.map((x: any) => x?.msg ? `${(x.loc || []).slice(-1)[0] ?? ''}: ${x.msg}` : String(x)).join('; ');
+  if (e?.response?.status) return `${fallback} (server error ${e.response.status}).`;
+  return e?.message ? `${fallback}: ${e.message}` : fallback;
+};
 /** Identifies an IODB by its content, so that a replaced file clears everything derived from the previous one. */
 async function fingerprintOf(file: File): Promise<string> {
   try {
@@ -625,13 +636,15 @@ export default function DataSheetGenerator() {
   const clearError = () => setError('');
 
   // Step 1
-  const [iodbFile, setIodbFile] = useState<File | null>(null);
+  const { user } = useAuth();
+  if (kept.owner !== user?.username) Object.assign(kept, { owner: user?.username, iodb: null, process: null, sop: null, cover: null });
+  const [iodbFile, setIodbFile] = useState<File | null>(() => kept.iodb);
   const [instrumentTypes, setInstrumentTypes] = useState<string[]>([]);
   const [selectedType, setSelectedType] = useState('');
   const [typeSearch, setTypeSearch] = useState('');
   const [iodbPrint, setIodbPrint] = useState('');
   // Optional completed Process DB: the source of the process data of the selected tags. The file itself is not kept over a refresh.
-  const [processFile, setProcessFile] = useState<File | null>(null);
+  const [processFile, setProcessFile] = useState<File | null>(() => kept.process);
   const [processDb, setProcessDb] = useState<{ name: string; print: string } | null>(null);
   const processMissing = !!processDb && !processFile;
   const iodbPrintRef = useRef('');
@@ -642,7 +655,7 @@ export default function DataSheetGenerator() {
   const [tagSearch, setTagSearch] = useState('');
 
   // Step 3
-  const [sopFile, setSopFile] = useState<File | null>(null);
+  const [sopFile, setSopFile] = useState<File | null>(() => kept.sop);
   const [, setDatasheets] = useState<DatasheetInfo[]>([]);
   const [selectedDatasheet, setSelectedDatasheet] = useState('');
   const [fields, setFields] = useState<FieldSpec[]>([]);
@@ -703,7 +716,11 @@ export default function DataSheetGenerator() {
 
   // Step 9 — generate
   const [genStatus, setGenStatus] = useState<GenStatus | null>(null);
-  const [coverTemplate, setCoverTemplate] = useState<File | null>(null);
+  const [coverTemplate, setCoverTemplate] = useState<File | null>(() => kept.cover);
+  useEffect(() => { Object.assign(kept, { iodb: iodbFile, process: processFile, sop: sopFile, cover: coverTemplate }); },
+    [iodbFile, processFile, sopFile, coverTemplate]);
+  const [genErrors, setGenErrors] = useState<string[]>([]);       // why the last Generate click produced nothing
+  const [checkError, setCheckError] = useState('');               // why the engineering checks could not run
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Restore persisted state on mount
@@ -823,7 +840,7 @@ export default function DataSheetGenerator() {
   const processPicker = () => (
     <div className="rounded-xl px-3 py-3 mt-3" data-testid="process-db-picker"
       style={{ border: `1px dashed ${processMissing ? 'var(--gold)' : 'var(--b2)'}`, background: 'var(--s2)' }}>
-      <p className="text-xs font-semibold" style={{ color: 'var(--t0)' }}>Process DB <span className="font-normal" style={{ color: 'var(--t2)' }}>(optional)</span></p>
+      <p className="text-xs font-semibold" style={{ color: 'var(--t0)' }}>Process DB</p>
       <p className="text-[11px] mt-0.5 mb-2" style={{ color: 'var(--t2)' }}>
         Upload the completed Process DB (.xlsx). Selected tags are matched by TAG NUMBER, and their process data (fluid, pressure, temperature, flow, tank and line data) is taken from it. Values in a different unit are reported, not converted.
       </p>
@@ -974,13 +991,13 @@ export default function DataSheetGenerator() {
     });
     return out;
   };
-  const currentMapping = (): Record<string, string> => {
+  const currentMapping = (of: VResult | null = validation): Record<string, string> => {
     const m: Record<string, string> = {};
-    (validation?.annexure?.columns || []).filter(c => c.kind === 'data').forEach(c => { m[String(c.col)] = annexMap[String(c.col)] ?? (c.iodb_column || ''); });
+    (of?.annexure?.columns || []).filter(c => c.kind === 'data').forEach(c => { m[String(c.col)] = annexMap[String(c.col)] ?? (c.iodb_column || ''); });
     return m;
   };
-  const fingerprint = () => JSON.stringify({ f: genFormat, t: [...selectedTags].sort(), d: selectedDatasheet, o: effectiveOverrides(),
-    m: genFormat === 'CONSOLIDATED' ? currentMapping() : {}, tid: templateId, h: header, sc: fieldScope, av: annexValuesClean(),
+  const fingerprint = (of: VResult | null = validation) => JSON.stringify({ f: genFormat, t: [...selectedTags].sort(), d: selectedDatasheet, o: effectiveOverrides(),
+    m: genFormat === 'CONSOLIDATED' ? currentMapping(of) : {}, tid: templateId, h: header, sc: fieldScope, av: annexValuesClean(),
     ...(processDb ? { pd: processDb.print } : {}) });
   const invalidateApproval = (why: string) => {
     if (!approval && reqStatus === 'idle' && !pendingReqId) return;
@@ -988,9 +1005,9 @@ export default function DataSheetGenerator() {
     setApproval(null); setReqStatus('idle'); setPendingReqId(null); setRequestedFp(null); setApprovedFp(null); setGenStatus(null);
     setNotice(`${why} The previous approval no longer applies - raise a new approval request.`);
   };
-  const runValidation = async (mapping?: Record<string, string>) => {
-    if (!iodbFile || !selectedDatasheet || !genFormat || (!sopFile && !templateId) || processMissing) return;
-    setValidating(true);
+  const runValidation = async (mapping?: Record<string, string>): Promise<{ data?: VResult; error?: string }> => {
+    if (!iodbFile || !selectedDatasheet || !genFormat || (!sopFile && !templateId) || processMissing) return {};
+    setValidating(true); setCheckError('');
     try {
       const fd = new FormData();
       if (templateId) {
@@ -1007,7 +1024,12 @@ export default function DataSheetGenerator() {
       const res = await api.post('/sop-datasheet/validate', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       if (!res.data || !res.data.counts) throw new Error('Unexpected validation response');
       setValidation(res.data);
-    } catch (e: any) { setValidation(null); setError(e?.response?.data?.detail || e?.message || 'Validation failed'); }
+      return { data: res.data };
+    } catch (e: any) {
+      const why = errText(e, 'The engineering checks failed');
+      setValidation(null); setCheckError(why); setError(why);
+      return { error: why };
+    }
     finally { setValidating(false); }
   };
   useEffect(() => { if (step === 5 && (sopFile || templateId) && iodbFile) runValidation(); }, [step, genFormat, processFile, processDb]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1042,16 +1064,38 @@ export default function DataSheetGenerator() {
   };
 
   // ── Generate ──────────────────────────────────────────────────────────────────
+  /** Everything that stops generation, in the user's words; empty = the button works. */
+  const generateBlockers = (): string[] => {
+    const why: string[] = [];
+    if (!iodbFile) why.push('The IODB is not loaded on this page (a page reload clears it). Choose the same file again below.');
+    if (!templateId && !sopFile) why.push('The datasheet workbook is not loaded: go back to step 3 and choose it again.');
+    if (processMissing) why.push('The Process DB is not loaded (a page reload clears it). Choose it again below, or remove it.');
+    if (!selectedTags.length) why.push('No tag is selected: go back to step 2.');
+    if (!genFormat || !selectedDatasheet) why.push('The datasheet template or format is not selected: go back to step 3.');
+    if (!pendingReqId || reqStatus !== 'approved' || !approvedFp) why.push(
+      reqStatus === 'pending' ? `Approval request #${pendingReqId} is still waiting for the Lead Engineer.`
+        : reqStatus === 'rejected' ? 'The approval request was rejected: correct the specifications and raise a new one in Review.'
+          : 'Lead Engineer approval is required: go back to Review and raise the approval request.');
+    Object.entries(libErrs).forEach(([k, m]) => why.push(`Wrong specification - ${keyLabel(k)}: ${m}`));
+    (validation?.issues || []).filter(i => i.severity === 'ERROR').forEach(i => why.push(i.message));
+    return why;
+  };
   const startGenerate = async () => {
-    if ((!sopFile && !templateId) || !iodbFile || !selectedDatasheet || !selectedTags.length) return;
-    if (!genFormat) { setError('Select the datasheet generation format first.'); return; }
-    if (processMissing) { setError('Choose the Process DB again (it was cleared by the page refresh).'); return; }
-    if (!pendingReqId || reqStatus !== 'approved' || !approvedFp) { setError('Lead Engineer approval is required before generation.'); return; }
-    if (approvedFp !== fingerprint()) {
-      invalidateApproval('The format, tags, template, specification values or annexure mapping changed after approval.');
+    setGenErrors([]);
+    if (generateBlockers().length || !iodbFile || !genFormat) return;       // the reasons are listed above the button
+    setBusy(true); clearError();
+    // after a visit to another page the checks are run again, so that the package is compared with the approved one
+    const checked = validation ? { data: validation } : await runValidation();
+    if (!checked.data) { setGenErrors([checked.error || 'The engineering checks could not run. Try again.']); setBusy(false); return; }
+    const errors = checked.data.issues.filter(i => i.severity === 'ERROR').map(i => i.message);
+    if (errors.length) { setGenErrors(errors); setBusy(false); return; }
+    if (approvedFp !== fingerprint(checked.data)) {
+      const why = 'The format, tags, template, Process DB, specification values or annexure mapping changed after approval.';
+      invalidateApproval(why);
+      setGenErrors([`${why} Go back to Review and raise a new approval request.`]); setBusy(false);
       return;
     }
-    setBusy(true); setGenStatus(null); clearError();
+    setGenStatus(null);
     try {
       const out: Record<string, string[]> = { ...overrides };
       Object.entries(kbValues).forEach(([k, v]) => { if (v) out[k] = [v]; });
@@ -1076,7 +1120,7 @@ export default function DataSheetGenerator() {
       fd.append('overrides', JSON.stringify(templateId ? effectiveOverrides() : { ...out, ...effectiveOverrides() }));
       fd.append('generation_format', genFormat);
       fd.append('approval_id', String(pendingReqId));
-      if (genFormat === 'CONSOLIDATED') fd.append('annexure_mapping', JSON.stringify(currentMapping()));
+      if (genFormat === 'CONSOLIDATED') fd.append('annexure_mapping', JSON.stringify(currentMapping(checked.data!)));
       if (processFile) fd.append('process_db_file', processFile);
       if (getCurrentProject()) fd.append('project_id', getCurrentProject());      // resolves this datasheet's cover sheet (MDL)
       if (coverTemplate) fd.append('cover_template_file', coverTemplate);
@@ -1087,9 +1131,13 @@ export default function DataSheetGenerator() {
           const s = await api.get(`/sop-datasheet/generate/status/${res.data.job_id}`);
           setGenStatus(s.data);
           if (s.data.status !== 'processing') { clearInterval(pollRef.current!); setBusy(false); }
-        } catch { /* keep polling */ }
+        } catch (e: any) {
+          if (e?.response?.status !== 404) return;                  // a passing network problem: keep polling
+          clearInterval(pollRef.current!); setBusy(false);
+          setGenStatus({ job_id: res.data.job_id, status: 'error', error: 'The server restarted while generating. Click Try again.' });
+        }
       }, 3000);
-    } catch (e: any) { setError(e?.response?.data?.detail || 'Generation failed'); setBusy(false); }
+    } catch (e: any) { setGenErrors([errText(e, 'Generation failed')]); setBusy(false); }
   };
 
   const downloadZip = async () => {
@@ -1651,6 +1699,8 @@ export default function DataSheetGenerator() {
             <div className="mb-3">{processPicker()}</div>
             {validation?.process_db && <p className="text-xs mb-2" style={{ color: 'var(--t1)' }} data-testid="process-db-summary">
               Process DB: <b style={{ color: 'var(--t0)' }}>{validation.process_db.matched.length} of {validation.process_db.matched.length + validation.process_db.unmatched.length} tag(s) matched</b> · {validation.process_db.copied} value(s) taken from it</p>}
+            {!iodbFile && <div className="mb-3"><SharedIodbPanel compact file={iodbFile} onChange={changeIodb} /></div>}
+            {checkError && <p className="text-xs mb-2" role="alert" style={{ color: 'var(--rose)' }}><AlertTriangle className="inline w-3 h-3 mr-1" />{checkError}</p>}
             {!validation && <p className="text-xs" style={{ color: 'var(--t2)' }}>{validating ? 'Checking tags, IODB data and template…' : ((!sopFile && !templateId) || !iodbFile)
               ? 'The IODB and the SOP workbook have to be selected again after a page refresh (steps 1 and 3) - files are not kept by the browser.' : processMissing ? 'Choose the Process DB again, then the checks run.' : 'Not checked yet.'}</p>}
             {validation && validation.issues.length === 0 && <p className="text-xs" style={{ color: 'var(--ok)' }}>All checks passed.</p>}
@@ -1787,6 +1837,15 @@ export default function DataSheetGenerator() {
                 className="opacity-40 hover:opacity-80" style={{ color: 'var(--t2)' }}><X className="w-3.5 h-3.5" /></button>
             </div>
           )}
+
+          {reqStatus !== 'pending' && reqStatus !== 'approved' && (() => {
+            const why = [...Object.entries(libErrs).map(([k, m]) => `Wrong specification - ${keyLabel(k)}: ${m}`),
+              ...(validation?.issues || []).filter(i => i.severity === 'ERROR').map(i => i.message)];
+            return why.length === 0 ? null : (
+              <Alert variant="error" title="The approval cannot be raised until these are corrected">
+                <ul className="text-xs space-y-0.5" data-testid="approval-blockers">{why.map((w, k) => <li key={k}>• {w}</li>)}</ul>
+              </Alert>);
+          })()}
 
           <div className="flex gap-3">
             <Button variant="secondary" onClick={() => setStep(4)}>← Back</Button>
@@ -2075,9 +2134,22 @@ export default function DataSheetGenerator() {
                 </>
               )}
               {genStatus?.status === 'error' && (
-                <Alert variant="error">{genStatus.error || 'Generation failed'}</Alert>
+                <div className="text-left space-y-3">
+                  <Alert variant="error" title="The datasheet was not generated">{genStatus.error || 'Generation failed'}</Alert>
+                  <Button variant="secondary" onClick={() => { setGenStatus(null); setGenErrors([]); }}><RefreshCw className="w-3.5 h-3.5" /> Try again</Button>
+                </div>
               )}
+              {!genStatus && !iodbFile && <div className="text-left mb-4"><SharedIodbPanel compact file={iodbFile} onChange={changeIodb} /></div>}
               {!genStatus && processMissing && <div className="text-left mb-4">{processPicker()}</div>}
+              {!genStatus && !busy && (() => {
+                const why = Array.from(new Set([...generateBlockers(), ...genErrors]));
+                return why.length === 0 ? null : (
+                  <div className="text-left mb-4">
+                    <Alert variant="error" title="The datasheet cannot be generated yet">
+                      <ul className="text-xs space-y-0.5" data-testid="generate-blockers">{why.map((w, k) => <li key={k}>• {w}</li>)}</ul>
+                    </Alert>
+                  </div>);
+              })()}
               {!genStatus && (
                 <div className="text-left mb-4">
                   <DeliverableCoverCard docType="datasheet" subKey={templateId || selectedType} subLabel={templateInfo?.display_name || selectedType}
@@ -2085,7 +2157,7 @@ export default function DataSheetGenerator() {
                 </div>
               )}
               {!genStatus && (
-                <Button onClick={startGenerate} loading={busy} size="lg" className="mx-auto">
+                <Button onClick={startGenerate} loading={busy} disabled={generateBlockers().length > 0} size="lg" className="mx-auto">
                   <Download className="w-4 h-4" /> {genFormat === 'CONSOLIDATED' ? `Generate consolidated datasheet (${selectedTags.length} tag(s))` : `Generate ${selectedTags.length} Datasheet(s)`}
                 </Button>
               )}

@@ -504,6 +504,15 @@ def _system_checks(loops: list[LoopResult], groups: dict, density: dict) -> None
                     L.add("ERROR", "SYSTEM I/O ASSIGNMENT INVALID", f"module {key[1]} in {key[0]} is placed in more than one rack / slot ({', '.join('rack ' + a + ' slot ' + b for a, b in d)})", [r.row], "SLOT")
 
 
+_NOT_PHYSICAL = {"", "-", "--", "\u2013", "\u2014", "NA", "N/A"}
+
+
+def _physical(r: SourceRow, code: str) -> str:
+    """A terminal, strip or device name for the duplicate checks: "-" or "NA" means there is none, so it can never be shared."""
+    v = r.text(code)
+    return "" if v.upper() in _NOT_PHYSICAL else v
+
+
 def _terminal_checks(loops: list[LoopResult], groups: dict) -> None:
     seen: dict[tuple, list[tuple[LoopResult, SourceRow, str]]] = defaultdict(list)
 
@@ -514,24 +523,25 @@ def _terminal_checks(loops: list[LoopResult], groups: dict) -> None:
         for r in groups[L.name]:
             if r.is_spare:
                 continue
-            cab = r.text("MARSH_CAB") or r.text("SYS_CAB")
-            for fam, strip, t1, t2, owner in (("JB", "JB_TB", "JB_T1", "JB_T2", r.text("JB_TAG")), ("TS", "TS_STRIP", "TS_T1", "TS_T2", cab),
-                                              ("TB", "TB_STRIP", "TB_T1", "TB_T2", r.text("MARSH_CAB")), ("DEV", "DEV_TB", "DEV_T1", "DEV_T2", L.name + "|" + r.text("FIELD_CABLE"))):
-                a, b = r.text(t1), r.text(t2)
+            cab = _physical(r, "MARSH_CAB") or _physical(r, "SYS_CAB")
+            for fam, strip, t1, t2, owner in (("JB", "JB_TB", "JB_T1", "JB_T2", _physical(r, "JB_TAG")), ("TS", "TS_STRIP", "TS_T1", "TS_T2", cab),
+                                              ("TB", "TB_STRIP", "TB_T1", "TB_T2", _physical(r, "MARSH_CAB")),
+                                              ("DEV", "DEV_TB", "DEV_T1", "DEV_T2", L.name + "|" + r.text("FIELD_CABLE"))):
+                a, b = _physical(r, t1), _physical(r, t2)
                 if fam in ("JB", "TS", "TB") and not owner and fam != "TS":
                     continue
                 if a and b and a == b:
                     L.add("ERROR", "DUPLICATE PHYSICAL TERMINATION", f"row {r.row} ({r.text('TAG')}): {t1} and {t2} are both '{a}' on {fam} strip {r.text(strip)}", [r.row], t1)
                 for t in (a, b):
-                    if t and (r.text(strip) or fam == "DEV") and owner:
+                    if t and (_physical(r, strip) or fam == "DEV") and owner:
                         reg_key(L, r, fam, (owner, r.text(strip), t), f"{fam} {owner} {r.text(strip)} terminal {t}")
-            if r.text("SPD_TAG") and r.text("SPD_POS"):
+            if _physical(r, "SPD_TAG") and _physical(r, "SPD_POS"):
                 reg_key(L, r, "SPD", (cab, r.text("SPD_TAG"), r.text("SPD_POS")), f"SPD {r.text('SPD_TAG')} position {r.text('SPD_POS')}")
-            if r.text("FSPD_TAG"):
+            if _physical(r, "FSPD_TAG"):
                 reg_key(L, r, "FSPD", (r.text("FIELD_CABLE"), r.text("FSPD_TAG")), f"field SPD {r.text('FSPD_TAG')}")
-            if r.text("RLY_TAG"):
+            if _physical(r, "RLY_TAG"):
                 reg_key(L, r, "RLY", (cab, r.text("RLY_TAG")), f"relay {r.text('RLY_TAG')}")
-            if r.text("IE_BAR") and r.text("IE_TERM"):
+            if _physical(r, "IE_BAR") and _physical(r, "IE_TERM"):
                 reg_key(L, r, "IE", (cab, r.text("IE_BAR"), r.text("IE_TERM")), f"IE bar {r.text('IE_BAR')} terminal {r.text('IE_TERM')}")
     for key, lst in seen.items():
         rows = {id(r): (L, r, lab) for L, r, lab in lst}

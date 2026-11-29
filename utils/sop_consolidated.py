@@ -17,7 +17,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from copy import copy
 from dataclasses import dataclass, field, asdict
 from typing import Any, Optional
@@ -255,6 +255,7 @@ class Context:
     instrument_type: str = ""
     process: Any = None                          # utils.datasheet_process.ProcessData: fills the process columns
     process_report: Any = None                   # what the last annexure_records() took from it
+    unit_clashes: Any = None                     # {column label: [(tag, value, IODB unit, column unit)]} left out by it
 
     def why(self, tag: str) -> str:
         """Why a selected tag has no row in `df`."""
@@ -338,8 +339,10 @@ def _unique(tags: list[str]) -> tuple[list[str], list[str]]:
 
 
 def annexure_records(ctx: Context, tags: list[str], mapping: dict[int, Optional[str]], rows: dict[str, pd.Series]) -> list[dict[int, Any]]:
+    from . import datasheet_process as PD
     out = []
     ann = ctx.annexure
+    clashes: dict = {}
     for i, t in enumerate(tags):
         rec: dict[int, Any] = {}
         r = rows.get(t)
@@ -350,10 +353,14 @@ def annexure_records(ctx: Context, tags: list[str], mapping: dict[int, Optional[
                 rec[ac.col] = i + 1
             else:
                 col = mapping.get(ac.col)
-                rec[ac.col] = _cell(r.get(col)) if (r is not None and col) else None
+                value = _cell(r.get(col)) if (r is not None and col) else None
+                clash = PD.iodb_unit_clash(r, col, ac.header, ac.sub) if value is not None else None
+                if clash:                                            # e.g. metres into a millimetre column
+                    clashes.setdefault(ac.label, {})[t] = (value, *clash)
+                    value = None
+                rec[ac.col] = value
         out.append(rec)
     if ctx.process is not None:
-        from . import datasheet_process as PD
         ctx.process_report = report = PD.Report()
         for ac in ann.columns:
             if ac.kind != "data":
@@ -363,7 +370,23 @@ def annexure_records(ctx: Context, tags: list[str], mapping: dict[int, Optional[
                 continue
             for t, rec in zip(tags, out):
                 rec[ac.col] = report.take(ctx.process, str(t).strip(), ac.label, rule, unit, rec[ac.col])
+    by_label = {ac.label: ac.col for ac in ann.columns}
+    still = lambda label, t: out[tags.index(t)].get(by_label[label]) is None          # not filled from the Process DB either
+    ctx.unit_clashes = {label: [(t, *v) for t, v in per.items() if still(label, t)] for label, per in clashes.items()}
+    ctx.unit_clashes = {label: items for label, items in ctx.unit_clashes.items() if items}
     return out
+
+
+def _report_unit_clashes(clashes: dict, add) -> None:
+    for label, items in (clashes or {}).items():
+        shown: "OrderedDict[tuple, list]" = OrderedDict()
+        for tag, value, have, want in items:
+            shown.setdefault((have, want), []).append((tag, value))
+        for (have, want), hits in shown.items():
+            tags = [t for t, _ in hits]
+            add("REVIEW", "IODB_UNIT_MISMATCH",
+                f"'{label}' - not copied: the IODB gives {hits[0][1]} {have}, the column is in {want} ({len(tags)} tag(s): "
+                f"{', '.join(tags[:6])}{' …' if len(tags) > 6 else ''}). Enter the value or correct the IODB.", field=label)
 
 
 def resolve_main(fields: list[FieldSpec], overrides: dict[str, list[str]]) -> dict[tuple[int, int], tuple[str, str]]:
@@ -459,6 +482,7 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
             ann = ctx.annexure
             mapping = normalize_mapping(ann, iodb_cols, user_mapping)
             recs = annexure_records(ctx, [t for t in tags if t in rows], mapping, rows)
+            _report_unit_clashes(ctx.unit_clashes, add)
             sources = ctx.process_report.sources if ctx.process_report else {}
             unmapped = [ac.label for ac in ann.columns if ac.kind == "data" and not mapping.get(ac.col) and ac.label not in sources]
             if unmapped:
@@ -468,6 +492,9 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
                     continue
                 blank = [t for t, rec in zip([t for t in tags if t in rows], recs) if rec.get(ac.col) is None]
                 if blank:
+                    blank = [t for t in blank if t not in {c[0] for c in (ctx.unit_clashes or {}).get(ac.label, [])}]
+                    if not blank:
+                        continue
                     where = "the Process DB and the IODB" if ac.label in sources else "the IODB"
                     add("REVIEW", "MISSING_TAG_DATA", f"'{ac.label}' is blank in {where} for {len(blank)} tag(s): {', '.join(blank[:8])}{' …' if len(blank) > 8 else ''}.", field=ac.label)
             for ref in ctx.missing_refs:
@@ -486,8 +513,9 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
         if ctx.process is not None:
             from .datasheet_process import Report
             ctx.process_report = Report()
+        clashes: dict = {}
         for t, r in rows.items():
-            res = _resolve_values_for_tag(ctx.fields, overrides, r, colmap, t, ctx.process, ctx.process_report)
+            res = _resolve_values_for_tag(ctx.fields, overrides, r, colmap, t, ctx.process, ctx.process_report, clashes)
             for f in ctx.fields:
                 if f.source != "iodb":
                     continue
@@ -495,6 +523,8 @@ def validate(ctx: Context, fmt: str, tags_in: list[str], overrides: dict[str, li
                     unresolved.setdefault(f.label, []).append(t)
         for lab, ts in unresolved.items():
             add("REVIEW", "UNRESOLVED_PLACEHOLDER", f"'{lab}' keeps its 'REFER ANNEXURE' text in {len(ts)} datasheet(s) - no IODB column or value.", field=lab)
+    if fmt == INDIVIDUAL:
+        _report_unit_clashes(clashes, add)
     if ctx.process is not None and ctx.process_report is not None:
         from .datasheet_process import describe
         result["process_db"] = describe(ctx.process, ctx.process_report, [t for t in tags if t in rows], add)

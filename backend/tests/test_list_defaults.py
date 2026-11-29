@@ -74,12 +74,12 @@ def test_default_lists_have_the_specified_sizes_and_endpoints():
 
 
 # ── default filters ─────────────────────────────────────────────────────────
-def test_instrument_signal_type_selects_only_ai_ao_di_do_after_trim_and_case_normalisation():
+def test_instrument_signal_type_selects_ai_ao_di_do_and_dash_after_trim_and_case_normalisation():
     f = build_list_defaults("instrument_list", frame())["filters"]["SIGNAL I/O TYPE"]
-    assert sorted(f) == sorted(["AI", "ao ", " DI", "DO"])           # raw spellings kept, not rewritten
+    assert sorted(f) == sorted(["AI", "ao ", " DI", "DO", "-"])      # raw spellings kept, not rewritten; "-" = gauges
     summary = next(s for s in build_list_defaults("instrument_list", frame())["filter_summary"]
                    if s["column"] == "SIGNAL I/O TYPE")
-    assert {"SOFT ", "soft io", "-", "PI", BLANK_TOKEN} <= set(summary["deselected"])
+    assert {"SOFT ", "soft io", "PI", BLANK_TOKEN} <= set(summary["deselected"])
 
 
 def test_instrument_sub_system_excludes_mcc_vfd_vendor_plc_variants_but_keeps_everything_else():
@@ -129,7 +129,7 @@ def test_generation_with_defaults_filters_rows_and_keeps_order():
     out, _, err = generate_instrument_list(df, ["TAG NO", "S.NO", "SIGNAL I/O TYPE", "SUB SYSTEM"], d["filters"])
     header, rows = output_rows(out)
     assert err is None and header == ["TAG NO", "S.NO", "SIGNAL I/O TYPE", "SUB SYSTEM"]      # selected order kept
-    assert [r[0] for r in rows] == ["T-1", "T-10"]                                             # AI + sub system '-'
+    assert [r[0] for r in rows] == ["T-1", "T-7", "T-10"]                      # AI and "-" (a gauge) outside MCC / VFD
 
 
 def test_user_can_include_soft_and_everything_else_follows_the_users_choice():
@@ -139,11 +139,11 @@ def test_user_can_include_soft_and_everything_else_follows_the_users_choice():
     f["SUB SYSTEM"] = f["SUB SYSTEM"] + ["MCC", "mcc ", " VFD"]                # and MCC / VFD
     out, _, _ = generate_instrument_list(df, ["TAG NO"], f)
     tags = [r[0] for r in output_rows(out)[1]]
-    assert tags == ["T-1", "T-2", "T-3", "T-4", "T-10"]                         # T-5 is SOFT but its sub system (vendor plc) is still off
+    assert tags == ["T-1", "T-2", "T-3", "T-4", "T-7", "T-10"]                  # T-5 is SOFT but its sub system (vendor plc) is still off
     f["SIGNAL I/O TYPE"] = f["SIGNAL I/O TYPE"]
     f["SUB SYSTEM"] = f["SUB SYSTEM"] + ["vendor plc"]
     tags = [r[0] for r in output_rows(generate_instrument_list(df, ["TAG NO"], f)[0])[1]]
-    assert tags == ["T-1", "T-2", "T-3", "T-4", "T-5", "T-10"]                  # SOFT row now included
+    assert tags == ["T-1", "T-2", "T-3", "T-4", "T-5", "T-7", "T-10"]           # SOFT row now included
 
 
 def test_clearing_filters_returns_every_row():
@@ -175,7 +175,7 @@ def test_filter_on_a_column_that_is_not_in_the_output_still_applies():
     df = frame()
     f = build_list_defaults("instrument_list", df)["filters"]
     tags = [r[0] for r in output_rows(generate_instrument_list(df, ["TAG NO"], f)[0])[1]]
-    assert tags == ["T-1", "T-10"]                                               # SUB SYSTEM not output, rule still honoured
+    assert tags == ["T-1", "T-7", "T-10"]                                        # SUB SYSTEM not output, rule still honoured
 
 
 def test_legacy_filters_without_the_blank_token_behave_as_before():
@@ -233,6 +233,40 @@ def test_generate_endpoint_uses_the_users_filters(client):
     assert [x[0] for x in output_rows(d.content)[1]] == ["T-5"]
 
 
+# ── deleted records and gauges ──────────────────────────────────────────────
+def status_frame(column="STATUS"):
+    df = frame()
+    df[column] = ["EXISTING", "DELETED", "DELETED IN REV 2 ", "NEW", " deleted", "DELETE", "EXISTING", None, "UNDELETED", "NEWLY ADDED"]
+    return df
+
+
+@pytest.mark.parametrize("kind", ["instrument_list", "io_list"])
+@pytest.mark.parametrize("column", ["STATUS", "Current Status"])
+def test_deleted_records_are_left_out_by_default_whatever_the_wording(kind, column):
+    d = build_list_defaults(kind, status_frame(column))
+    kept = d["filters"][column]
+    assert sorted(kept) == sorted(["EXISTING", "NEW", "UNDELETED", "NEWLY ADDED", BLANK_TOKEN])
+    out = generate_instrument_list(status_frame(column), ["TAG NO"], {column: kept})[0]
+    assert [r[0] for r in output_rows(out)[1]] == ["T-1", "T-4", "T-7", "T-8", "T-9", "T-10"]
+    summary = next(s for s in d["filter_summary"] if s["column"] == column)
+    assert "DELETED IN REV 2 " in summary["deselected"]
+
+
+def test_no_status_filter_when_nothing_is_deleted_and_the_user_can_bring_deleted_rows_back():
+    df = frame(); df["STATUS"] = ["EXISTING"] * 10
+    assert "STATUS" not in build_list_defaults("instrument_list", df)["filters"]
+    df = status_frame()
+    f = dict(build_list_defaults("instrument_list", df)["filters"]); del f["STATUS"]
+    assert len(output_rows(generate_instrument_list(df, ["TAG NO"], f)[0])[1]) == 3
+
+
+def test_gauges_are_in_the_instrument_list_and_not_in_the_io_list():
+    df = frame()
+    for kind, there in (("instrument_list", True), ("io_list", False)):
+        f = build_list_defaults(kind, df)["filters"]
+        assert ("T-7" in [r[0] for r in output_rows(generate_instrument_list(df, ["TAG NO"], f)[0])[1]]) is there      # T-7: signal "-"
+
+
 # ── real IODBs ──────────────────────────────────────────────────────────────
 @pytest.mark.skipif(not DJB.exists(), reason="DJB_IODB.xlsx not in repo")
 def test_real_revised_iodb_defaults_and_row_counts(client):
@@ -245,8 +279,9 @@ def test_real_revised_iodb_defaults_and_row_counts(client):
 
     sig = raw["SIGNAL I/O TYPE"].astype(str).str.strip().str.upper()
     sub = raw["SUB SYSTEM"].astype(str).str.strip().str.upper().replace({"NAN": ""})
-    expected_instr = int(sig.isin(["AI", "AO", "DI", "DO"]).__and__(~sub.isin(["MCC", "VFD", "VENDOR PLC"])).sum())
-    expected_io = int((sig != "-").sum())
+    live = ~raw["STATUS"].astype(str).str.strip().str.upper().str.match(r"DELETED?\b")
+    expected_instr = int((sig.isin(["AI", "AO", "DI", "DO", "-"]) & ~sub.isin(["MCC", "VFD", "VENDOR PLC"]) & live).sum())
+    expected_io = int(((sig != "-") & live).sum())
     import json
     for url, cols_key, expected in (("instrument-list", "instrument_list", expected_instr), ("io-list", "io_list", expected_io)):
         d = client.post(f"/api/{url}/analyze", files={"file": ("DJB_IODB.xlsx", DJB.read_bytes())}).json()["defaults"]

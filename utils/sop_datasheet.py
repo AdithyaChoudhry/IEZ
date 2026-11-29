@@ -683,6 +683,7 @@ def _resolve_values_for_tag(
     tag: str,
     process=None,                 # utils.datasheet_process.ProcessData: the source of the process data fields
     report=None,
+    clashes: dict | None = None,  # receives {field label: [(tag, value, IODB unit, field unit)]} for values left out
 ) -> dict[tuple[int, int], tuple[str, str]]:
     """Resolve every field's value cell for one tag → {(row,col): (value, source)}."""
     resolved: dict[tuple[int, int], tuple[str, str]] = {}
@@ -703,7 +704,14 @@ def _resolve_values_for_tag(
                 elif iodb_row is not None and f.row in iodb_colmap:
                     raw = iodb_row.get(iodb_colmap[f.row])
                     if raw is not None and str(raw).strip() not in ("", "nan"):
-                        val = str(raw).strip()
+                        from .datasheet_process import iodb_unit_clash
+                        clash = iodb_unit_clash(iodb_row, iodb_colmap[f.row], f.label)
+                        if clash is None:
+                            val = str(raw).strip()
+                        elif clashes is not None:
+                            items = clashes.setdefault(f.label, [])
+                            if not any(x[0] == tag for x in items):
+                                items.append((tag, str(raw).strip(), *clash))
                 resolved[(f.row, col)] = (val, "iodb")
             if process is not None:
                 from . import datasheet_process as PD

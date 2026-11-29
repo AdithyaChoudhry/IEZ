@@ -85,7 +85,7 @@ export default function TopNav({ mobile }: { mobile: boolean }) {
   const measure = () => {
     const el = activeSection ? refs.current[activeSection.label] : null;
     if (!el || !wrap.current) { setInd((v) => ({ ...v, on: false })); return; }
-    const pad = 12;
+    const pad = window.innerWidth < 1280 ? 8 : 12;                      // matches the item padding at this width
     setInd({ x: el.offsetLeft + pad, w: el.offsetWidth - pad * 2, on: true });
   };
   useLayoutEffect(measure, [pathname, role, mobile]);
@@ -139,7 +139,7 @@ export default function TopNav({ mobile }: { mobile: boolean }) {
   }
 
   return (
-    <div className="flex items-center gap-7 h-full min-w-0">
+    <div className="flex items-center gap-4 xl:gap-5 h-full flex-shrink-0">
       <Brand />
       <nav ref={wrap} className="relative flex items-center gap-0.5 h-full" aria-label="Main">
         <span className="tn-ind" style={{ transform: `translateX(${ind.x}px)`, width: ind.w, opacity: ind.on ? 1 : 0, left: 0 }} />

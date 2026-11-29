@@ -381,14 +381,14 @@ export default function Header({ mobile, onOpenPalette }: HeaderProps) {
   return (
     <>
       <header className="topbar bar-glass">
-        <div className="h-full max-w-[1440px] mx-auto px-5 lg:px-8 flex items-center justify-between gap-4">
+        <div className="h-full max-w-[1440px] mx-auto px-5 lg:px-8 flex items-center justify-between gap-3 xl:gap-4">
         {/* Left: brand + work areas */}
         <TopNav mobile={mobile} />
 
         {/* Command palette */}
         <button
           onClick={onOpenPalette}
-          className="hidden md:flex items-center gap-2 h-9 pl-3 pr-1.5 rounded-[9px] ml-auto xl:min-w-[220px]"
+          className="hidden md:flex flex-shrink-0 items-center gap-2 h-9 px-2.5 xl:pl-3 xl:pr-1.5 rounded-[9px] ml-auto"
           style={{ background: 'var(--s2)', border: '1px solid var(--b2)', color: 'var(--t2)', transition: 'border-color .15s' }}
           onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--b3)'; }}
           onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--b2)'; }}
@@ -396,11 +396,11 @@ export default function Header({ mobile, onOpenPalette }: HeaderProps) {
         >
           <Search className="w-4 h-4 flex-shrink-0" />
           <span className="hidden xl:inline text-[13px] flex-1 text-left">Search…</span>
-          <kbd className="k">{isMac ? '⌘K' : 'Ctrl K'}</kbd>
+          <kbd className="k !hidden xl:!inline-block">{isMac ? '⌘K' : 'Ctrl K'}</kbd>
         </button>
 
-        {/* Right */}
-        <div className="flex items-center gap-2">
+        {/* Right: only the Shared IODB name gives way when space is short */}
+        <div className="flex items-center gap-1 xl:gap-2 min-w-0 [&>*:not([data-shrinks])]:flex-shrink-0">
 
           {/* Theme toggle */}
           <button
@@ -514,7 +514,7 @@ export default function Header({ mobile, onOpenPalette }: HeaderProps) {
               >
                 {user?.username?.charAt(0).toUpperCase() || <User className="w-3.5 h-3.5" />}
               </div>
-              <span className="hidden sm:block text-xs font-medium" style={{ color: 'var(--t0)' }}>
+              <span className="hidden sm:block lg:hidden xl:block max-w-[110px] truncate text-xs font-medium" style={{ color: 'var(--t0)' }}>
                 {user?.username}
               </span>
               <ChevronDown

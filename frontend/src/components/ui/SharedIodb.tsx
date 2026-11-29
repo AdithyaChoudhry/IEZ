@@ -182,10 +182,11 @@ export function SharedIodbChip() {
   const { info } = useSharedIodb();
   if (!info?.available) return null;
   return (
-    <span className="hidden md:flex items-center gap-1.5 text-[11px] max-w-[220px] px-2 py-1 rounded-lg" title={`Shared IODB: ${info.file_name}`}
+    <span className="hidden md:flex items-center gap-1.5 text-[11px] min-w-[30px] max-w-[220px] px-2 py-1 rounded-lg overflow-hidden" data-shrinks
+      title={`Shared IODB: ${info.file_name}`} aria-label={`Shared IODB: ${info.file_name}`}
       style={{ color: 'var(--t1)', background: 'var(--s2)', border: '1px solid var(--b1)' }}>
       <Database className="w-3 h-3 flex-shrink-0" style={{ color: 'var(--em)' }} />
-      <span className="truncate">Shared IODB: {info.file_name}</span>
+      <span className="hidden min-[1440px]:inline min-w-0 truncate">Shared IODB: {info.file_name}</span>
     </span>
   );
 }

@@ -236,6 +236,8 @@ main .page-enter > div > .ui-card:nth-child(n+4), main .page-enter > .ui-card:nt
 .tn-item { position:relative; display:inline-flex; align-items:center; gap:6px; height:36px; padding:0 12px; border-radius:8px;
   font-size:13.5px; font-weight:500; color:var(--t1); white-space:nowrap; transition: color .15s var(--ease), background .15s var(--ease); cursor:pointer; }
 .tn-item:hover, .tn-item.open { color:var(--t0); background:var(--s3); }
+/* narrow desktop: tighter work areas so they never run under the search and account controls */
+@media (min-width: 1024px) and (max-width: 1279px) { .topbar nav .tn-item { padding: 0 8px; gap: 4px; } .topbar nav { gap: 0; } }
 .tn-item.active { color:var(--t0); }
 .tn-ind { position:absolute; bottom:-1px; height:2px; background:var(--em); border-radius:2px; transition: transform .45s var(--spring), width .45s var(--spring), opacity .2s; pointer-events:none; }
 .mega { position:absolute; top: calc(100% + 8px); z-index:60; border-radius:var(--r-xl); padding:10px; animation: pop-in .2s var(--out); }

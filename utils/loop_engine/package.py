@@ -33,6 +33,7 @@ class GenLoop:
     loop_fields: dict[str, Any]                    # LOOP_NAME / LOOP_SERVICE / DOC_NO / REV
     rows: dict[int, dict[str, Any]]                # worksheet row -> {DATA BLOCK field: value}   (every slot row of the template)
     cover: dict[str, Any] = field(default_factory=dict)
+    unused: list[int] = field(default_factory=list)  # DATA BLOCK rows without a signal: their blocks are not drawn
 
 
 def safe_sheet_name(name: str, used: set[str]) -> str:
@@ -167,6 +168,71 @@ class defaultdict_dict(dict):
         return self[k]
 
 
+# ---- unused signal blocks ---------------------------------------------------------------------------------------------
+_ANCHOR = re.compile(r"<xdr:(twoCellAnchor|oneCellAnchor)\b.*?</xdr:\1>", re.S)
+_DATA_REF = re.compile(r"\$?([A-Z]{2})\$(\d+)")
+_BLOCK_ROWS = 6
+
+
+def _anchor_row(anchor: str) -> int:
+    """The worksheet row (1-based) a drawing shape starts in."""
+    return int(re.search(r"<xdr:from>.*?<xdr:row>(\d+)</xdr:row>", anchor, re.S).group(1)) + 1
+
+
+def signal_blocks(xml: str, slot_rows: list[int]) -> dict[int, tuple[int, int]]:
+    """DATA BLOCK row -> (first, last) drawing row of that signal, read from the formulas of the drawing area."""
+    first: dict[int, int] = {}
+    for row in _ROW.finditer(xml):
+        for cell in _CELL.finditer(row.group(3) or ""):
+            if column_index_from_string(cell.group(1)) >= DATA_FIRST_COL:
+                continue
+            formula = re.search(r"<f[^>]*>(.*?)</f>", cell.group(4) or "", re.S)
+            for _col, n in _DATA_REF.findall(formula.group(1) if formula else ""):
+                if int(n) in slot_rows:
+                    first[int(n)] = min(first.get(int(n), 10 ** 6), int(row.group(1)))
+    starts = sorted(first.values())
+    return {n: (a, next((b - 1 for b in starts if b > a), a + _BLOCK_ROWS - 1)) for n, a in first.items()}
+
+
+def leave_out_blocks(xml: str, drawing: str, slot_rows: list[int], unused: list[int]) -> tuple[str, str]:
+    """Take the wires, boxes and labels of the unused signal blocks off the sheet. The zone borders stay: the cells get the
+    format of a row of the drawing that holds no signal."""
+    blocks = signal_blocks(xml, slot_rows)
+    gone = [blocks[n] for n in unused if n in blocks]
+    if not gone:
+        return xml, drawing
+    inside = lambda r: any(a <= r <= b for a, b in gone)
+    shape_rows = {_anchor_row(m.group(0)) for m in _ANCHOR.finditer(drawing)}
+    low, high = min(a for a, _ in blocks.values()), max(b for _, b in blocks.values())
+    plain: dict[tuple, int] = {}
+    for row in _ROW.finditer(xml):
+        r = int(row.group(1))
+        if not low <= r <= high or r in shape_rows:
+            continue
+        cells = [c for c in _CELL.finditer(row.group(3) or "") if column_index_from_string(c.group(1)) < DATA_FIRST_COL]
+        if any("<v>" in (c.group(4) or "") or "<f" in (c.group(4) or "") or "<is>" in (c.group(4) or "") for c in cells):
+            continue
+        key = tuple((c.group(1), _attr(c.group(3), "s")) for c in cells)
+        plain[key] = plain.get(key, 0) + 1
+    if not plain:
+        return xml, drawing
+    styles = dict(max(plain, key=plain.get))
+
+    def row_sub(m: re.Match) -> str:
+        rno = int(m.group(1))
+        if not inside(rno):
+            return m.group(0)
+        cells = []
+        for c in _CELL.finditer(m.group(3) or ""):
+            col = c.group(1)
+            cells.append(_cell_xml(f"{col}{rno}", styles.get(col), None)
+                         if column_index_from_string(col) < DATA_FIRST_COL else c.group(0))
+        return f'<row r="{rno}"{m.group(2)}>{"".join(cells)}</row>'
+
+    return (_ROW.sub(row_sub, xml),
+            _ANCHOR.sub(lambda m: "" if inside(_anchor_row(m.group(0))) else m.group(0), drawing))
+
+
 # ---- package assembly -------------------------------------------------------------------------------------------------
 def _style_patch(styles: str) -> tuple[str, dict[str, int]]:
     """Append fonts / fills / borders / cellXfs for the INDEX sheet; returns the new style ids."""
@@ -269,10 +335,13 @@ def build_workbook(reg: Registry, loops: list[GenLoop], info: Optional[dict] = N
         stats["unsupported_formulas"] += uns
         sx = sx.replace('tabSelected="1"', "")
         has_drawing = tpl.drawing is not None and tpl.drawing in names
+        drawing = zin.read(tpl.drawing).decode("utf8") if has_drawing else ""
+        if gl.unused:
+            sx, drawing = leave_out_blocks(sx, drawing, [s.row for s in tpl.slots], gl.unused)
         z.writestr(f"xl/worksheets/sheet{n}.xml", sx)
         overrides.append(f'<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
         if has_drawing:
-            z.writestr(f"xl/drawings/drawing{i}.xml", zin.read(tpl.drawing))
+            z.writestr(f"xl/drawings/drawing{i}.xml", drawing.encode("utf8"))
             z.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels",
                        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="{REL_NS}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing{i}.xml"/></Relationships>')
             overrides.append(f'<Override PartName="/xl/drawings/drawing{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>')

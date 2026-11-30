@@ -38,6 +38,13 @@ def example_loops(io_master: bytes) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for lt, name in BASE_LOOPS.items():
         out[lt] = [copy.deepcopy(x) for x in rows if x.get("LOOP_NAME") == name]
+    # a standard motor feeder has four digital inputs; the master's examples show three: the fourth is "ready for start"
+    for lt in ("MOTOR-DOL", "MOTOR-VFD"):
+        inputs = [r for r in out[lt] if r["IO_TYPE"] == "DI"]
+        if len(inputs) == 3:
+            ready = {**copy.deepcopy(inputs[-1]), "TAG": f"{inputs[-1]['TAG']}R", "SIG_DESC": "READY FOR START", "DEV_T1": "R1",
+                     "DEV_T2": "R2", "TS_T1": "91", "TS_T2": "92", "CHANNEL": 15}
+            out[lt].insert(out[lt].index(inputs[-1]) + 1, ready)
     # the master has no worked control valve example: the AI 2-wire one (same field path) turned into an analog output
     out["CV-AO"] = [{**copy.deepcopy(x), "LOOP_NAME": "XXXX-FCV-0001", "TAG": "XXXX-FCV-0001", "IO_TYPE": "AO", "MODULE_TAG": "AO101",
                      "MODULE_TYPE": "AO 08", "SIG_DESC": "CONTROL VALVE POSITION COMMAND 4-20 mA"} for x in out["AI-2W"]]
@@ -154,7 +161,7 @@ def run_acceptance(template_bytes: bytes, io_master: bytes) -> dict:
     total = len(reg.loop_types) * len(SPD_VALUES) * len(TERM_VALUES)
     add("A", f"Template selection - {total} combinations", npass == total and reg.complete, f"{npass} / {total} PASS; library {'complete' if reg.complete else 'INCOMPLETE'}")
     multi = {lt: [l for l in an.loops if l.loop_type == lt and not l.name.endswith("-IS")] for lt in ("MOTOR-DOL", "MOTOR-VFD", "PNEU-VALVE", "MOV")}
-    want = {"MOTOR-DOL": 6, "MOTOR-VFD": 7, "PNEU-VALVE": 3, "MOV": 7}
+    want = {"MOTOR-DOL": 7, "MOTOR-VFD": 8, "PNEU-VALVE": 3, "MOV": 7}
     ok = all(len(v) == 6 and all(len(l.signals) == want[lt] and l.name in by_sheet for l in v) for lt, v in multi.items())
     add("B", "Multi-signal loops - one drawing per loop", ok, ", ".join(f"{lt}: {want[lt]} signals in one sheet x{len(v)}" for lt, v in multi.items()))
     m_ok = d_ok = True

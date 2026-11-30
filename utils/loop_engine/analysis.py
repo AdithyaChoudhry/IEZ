@@ -5,6 +5,7 @@ Loop Wiring engine - analysis.
     -> FIELD CODE mapping into the DATA BLOCK -> template-specific required fields -> terminal / module / IS checks -> trace
 
 Severity:  ERROR  = the loop is not generated;   REVIEW = generated, engineering review needed;   PASS = all checks passed.
+           INFO   = a note only (an unused signal block is left out of the drawing): the loop still passes.
 Nothing is ever invented: a missing value stays blank and is reported.
 """
 from __future__ import annotations
@@ -104,7 +105,7 @@ class LoopResult:
         self.status = "ERROR" if any(i.severity == "ERROR" for i in self.issues) else ("REVIEW" if any(i.severity == "REVIEW" for i in self.issues) else "PASS")
         sev = {"ERROR": 2, "REVIEW": 1, "PASS": 0}
         for s in self.signals:
-            worst = max([sev[i.severity] for i in self.issues if i.sig == s.sig] + [0])
+            worst = max([sev.get(i.severity, 0) for i in self.issues if i.sig == s.sig] + [0])
             s.status = {2: "ERROR", 1: "REVIEW", 0: "PASS"}[worst]
 
     @property
@@ -333,7 +334,7 @@ def _analyze_loop(name: str, rows: list[SourceRow], reg: Registry, matrix: dict)
             assigned.append((slot, pick))
         else:
             L.empty_slots.append(slot.sig)
-            L.add("REVIEW", "TYPICAL SIGNAL NOT PRESENT", f"{slot.sig} ({slot.io_type} - {slot.description or 'typical signal'}) of typical {tpl.typical} has no I/O row in this loop; its drawing block stays blank", [], "", slot.sig)
+            L.add("INFO", "TYPICAL SIGNAL NOT PRESENT", f"{slot.sig} ({slot.io_type} - {slot.description or 'typical signal'}) of typical {tpl.typical} has no I/O row in this loop; its block is left out of the drawing", [], "", slot.sig)
     for r in pool:
         L.add("ERROR", "SIGNAL HAS NO SLOT IN TYPICAL", f"row {r.row} ({r.text('TAG')}, {r.upper('IO_TYPE')}): typical {tpl.typical} has {tpl.max_signals} signal blocks ({', '.join(s.io_type for s in tpl.slots)}) and none is free for this signal", [r.row], "IO_TYPE")
 

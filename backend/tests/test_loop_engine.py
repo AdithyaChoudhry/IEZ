@@ -1,6 +1,7 @@
 """Loop Wiring engine: typical template selection, FIELD CODE mapping, validation rules, package integrity, API."""
 import copy
 import io
+import re
 import sys
 import time
 import zipfile
@@ -13,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from utils.loop_engine import analysis as A, fixture as FX, generate as GEN, registry as REG, source as SRC  # noqa: E402
+from utils.loop_engine import analysis as A, fixture as FX, generate as GEN, package as PKG, registry as REG, source as SRC  # noqa: E402
 
 DIR = ROOT / "backend" / "app" / "templates" / "loop_wiring"
 TPL = (DIR / "LOOP_TYPICAL_TEMPLATES_FINAL_CORRECTED.xlsx").read_bytes()
@@ -47,7 +48,8 @@ def test_library_has_all_48_templates_read_from_the_workbook(reg):
     assert reg.complete and len(reg.templates) == 48 and not reg.missing
     t = reg.templates["6B-M"]
     assert t.sheet_name == "6B-M_MOV_PANEL_SPD" and [s.io_type for s in t.slots] == ["DI"] * 4 + ["DO"] * 3
-    assert reg.templates["4A-D"].max_signals == 7 and reg.templates["1A-M"].max_signals == 1
+    assert reg.templates["4A-D"].max_signals == 8 and reg.templates["1A-M"].max_signals == 1
+    assert [s.io_type for s in reg.templates["3C-D"].slots] == ["DI"] * 4 + ["DO"] * 2 + ["AI"]       # local/remote, run, ready, trip
     assert {f.field for f in reg.data_fields} >= {"TAG", "FIELD_CABLE", "JB_TAG", "MC_CABLE", "MARSH_CAB", "MODULE_TAG", "CHANNEL", "PWR_CABLE", "INTERFACE_TAG"}
 
 
@@ -67,7 +69,7 @@ def test_all_48_combinations_select_the_right_template(reg):
     out = FX.run_acceptance(TPL, IOM)
     assert [m["result"] for m in out["matrix"]] == ["PASS"] * 48
     assert [t["result"] for t in out["tests"]] == ["PASS"] * 10, out["tests"]
-    assert not out["error_loops"] and out["signals"] == 164
+    assert not out["error_loops"] and out["signals"] == 176
 
 
 @pytest.mark.parametrize("lt,spd,term,expect", [("AI-2W", "A", "M", "1A-M"), ("AI-4W", "B", "M", "2B-M"), ("MOTOR-DOL", "B", "D", "3B-D"), ("MOTOR-VFD", "A", "D", "4A-D"),
@@ -147,12 +149,14 @@ def test_more_signals_than_the_typical_has_blocks_is_an_error(reg):
     assert "SIGNAL HAS NO SLOT IN TYPICAL" in issues(an, rr[0]["LOOP_NAME"])
 
 
-def test_unfilled_typical_signal_is_review_not_error(reg):
+def test_an_unfilled_typical_signal_is_a_note_and_the_loop_passes(reg):
     rr = FX.make_loop("MOTOR-DOL", "B", "D", FX.example_loops(IOM)["MOTOR-DOL"], reg, 1)
     rr = [r for r in rr if r["IO_TYPE"] != "AI"]
     an = run(rr, reg)
     L = an.loops[0]
-    assert L.status == "REVIEW" and L.generate and L.empty_slots == ["S6"] and "TYPICAL SIGNAL NOT PRESENT" in {i.code for i in L.issues}
+    assert L.status == "PASS" and L.generate and L.empty_slots == ["S7"]
+    assert [(i.severity, i.sig) for i in L.issues if i.code == "TYPICAL SIGNAL NOT PRESENT"] == [("INFO", "S7")]
+    assert L.summary()["reviews"] == 0 and L.summary()["errors"] == 0
 
 
 # ---- template-specific required fields -------------------------------------------------------------------------------
@@ -317,8 +321,39 @@ def test_unfilled_signal_block_is_cleared_in_the_drawing(reg):
     an = run(rr, reg)
     data, stats = GEN.generate_workbook(an, None, "x")
     ws = openpyxl.load_workbook(io.BytesIO(data), data_only=True)[stats["sheet_names"][rr[0]["LOOP_NAME"]]]
-    assert ws["AG10"].value is None and ws["AF10"].value is None
+    assert ws["AG11"].value is None and ws["AF11"].value is None
     assert ws["AG5"].value == rr[0]["TAG"]
+
+
+def _shape_rows(data: bytes, index: int) -> list[int]:
+    xml = zipfile.ZipFile(io.BytesIO(data)).read(f"xl/drawings/drawing{index}.xml").decode()
+    return sorted(int(r) + 1 for r in re.findall(r"<xdr:from>(?:(?!</xdr:from>).)*?<xdr:row>(\d+)</xdr:row>", xml, re.S))
+
+
+def test_an_unused_block_leaves_no_wire_box_or_label_on_the_drawing(reg):
+    full = FX.make_loop("MOTOR-DOL", "C", "D", FX.example_loops(IOM)["MOTOR-DOL"], reg, 1)
+    ready = next(r for r in full if r["SIG_DESC"] == "READY FOR START")
+    part = [{**ready, "LOOP_NAME": "FX02-PM-0001", "DOC_NO": "D-2", "DEV_T1": "71", "DEV_T2": "72", "TS_T1": "73", "TS_T2": "74",
+             "CHANNEL": 20}]                                                    # a continuation sheet: one digital input
+    data, _ = GEN.generate_workbook(run(full + part, reg), None, "x")
+    whole, one = _shape_rows(data, 1), _shape_rows(data, 2)
+    blocks = PKG.signal_blocks(zipfile.ZipFile(io.BytesIO(TPL)).read(reg.templates["3C-D"].part).decode(),
+                               [s.row for s in reg.templates["3C-D"].slots])
+    assert sorted(blocks) == list(range(5, 12)) and blocks[5] == (5, 10) and blocks[11][0] == 41
+    assert whole and one == [r for r in whole if blocks[5][0] <= r <= blocks[5][1]]       # only the used block's shapes
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    complete, partial = wb["FX01-PM-0001"], wb["FX02-PM-0001"]
+    for r in range(blocks[6][0], blocks[11][1] + 1):
+        for c in range(1, 31):
+            cell = partial.cell(r, c)
+            assert cell.value in (None, ""), (cell.coordinate, cell.value)
+            assert not cell.border.top.style and not cell.border.bottom.style, cell.coordinate
+    assert complete["B41"].value and partial["B41"].value is None and partial["B5"].value                # TAG captions
+    zone = complete["O51"].border.left.style                                     # the line between field and control room
+    assert zone and all(partial.cell(r, 15).border.left.style == zone for r in range(blocks[6][0], blocks[11][1] + 1))
+    assert complete["A53"].value and partial["A53"].value == complete["A53"].value                                      # notes kept
+    note = next(c.value for row in wb["INDEX"].iter_rows() for c in row if str(c.value).startswith("Unused signal blocks"))
+    assert "S2 (DI)" in note and "S7 (AI)" in note and "S1 " not in note
 
 
 def test_error_loops_are_not_generated_and_selection_is_honoured(reg, rows):
@@ -348,7 +383,7 @@ def test_report_workbook_has_the_traceability_sheets(reg, rows):
     wb = openpyxl.load_workbook(io.BytesIO(GEN.build_report(an, None, "x")))
     assert {"SUMMARY", "GENERATION LOG", "FIELD CODE MAPPING", "MAPPING REPORT", "VALIDATION", "TRACE", "CONDUCTORS"} <= set(wb.sheetnames)
     log = wb["GENERATION LOG"]
-    assert log.max_row == 1 + 164 and log["I2"].value == "1A-M"
+    assert log.max_row == 1 + 176 and log["I2"].value == "1A-M"
 
 
 def test_fixture_workbook_round_trips_and_leaves_the_master_untouched(reg, rows):

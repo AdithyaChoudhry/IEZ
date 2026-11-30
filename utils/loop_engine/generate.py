@@ -28,9 +28,14 @@ def build_gen_loops(analysis: Analysis, names: Optional[Iterable[str]] = None) -
         rows: dict[int, dict[str, Any]] = {s.row: {f: None for f in tpl.columns} for s in tpl.slots}      # clear every placeholder
         for s in L.signals:
             rows[s.slot_row] = {f: s.data_block.get(f) for f in tpl.columns}
-        notes = "; ".join(i.text.replace("REVIEW — ", "") for i in L.issues if i.severity == "REVIEW")[:900]
+        filled = {s.sig for s in L.signals}
+        unused = [s for s in tpl.slots if s.sig not in filled]
+        notes = [i.text.replace("REVIEW — ", "") for i in L.issues if i.severity == "REVIEW"]
+        if unused:
+            notes.append("Unused signal blocks left out of the drawing: " + ", ".join(f"{s.sig} ({s.io_type})" for s in unused))
         out.append(GenLoop(safe_sheet_name(L.name, used), tpl, dict(L.loop_fields), rows,
-                           {"loop_type": L.loop_type, "spd": L.spd, "term": L.term, "signals": len(L.signals), "status": L.status, "notes": notes}))
+                           {"loop_type": L.loop_type, "spd": L.spd, "term": L.term, "signals": len(L.signals), "status": L.status,
+                            "notes": "; ".join(notes)[:900]}, [s.row for s in unused]))
     return out, skipped
 
 

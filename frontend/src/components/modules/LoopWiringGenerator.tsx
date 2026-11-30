@@ -6,7 +6,7 @@
  */
 import { LoopArt } from '../art/InstrumentArt';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { GitBranch, Upload, Download, CheckCircle2, AlertTriangle, XCircle, ChevronRight, Loader2, FlaskConical, Library } from 'lucide-react';
+import { GitBranch, Upload, Download, CheckCircle2, AlertTriangle, XCircle, ChevronRight, Loader2, FlaskConical, Library, Info } from 'lucide-react';
 import api from '@/services/api';
 import PageHeader from '../ui/PageHeader';
 import ProjectSelector from '../ui/ProjectSelector';
@@ -26,6 +26,7 @@ const STATUS_STYLE: Record<string, { bg: string; fg: string }> = {
   REVIEW: { bg: 'rgba(245,158,11,0.18)', fg: '#d97706' },
   ERROR: { bg: 'rgba(239,68,68,0.16)', fg: '#dc2626' },
   FAIL: { bg: 'rgba(239,68,68,0.16)', fg: '#dc2626' },
+  INFO: { bg: 'rgba(59,130,246,0.14)', fg: '#2563eb' },          // a note: the loop still passes
 };
 const Status = ({ s }: { s: string }) => {
   const st = STATUS_STYLE[s] || { bg: 'var(--s3)', fg: 'var(--t1)' };
@@ -282,7 +283,7 @@ function Detail({ d, step }: { d: Row; step: number }) {
       </div>
       {d.issues.length > 0 && (
         <div className="space-y-1">{d.issues.map((i: Row, k: number) => (
-          <p key={k} className="text-xs flex gap-2" style={{ color: STATUS_STYLE[i.severity].fg }}>{i.severity === 'ERROR' ? <XCircle className="w-3.5 h-3.5 flex-shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />}<span>{i.text}</span></p>))}</div>)}
+          <p key={k} className="text-xs flex gap-2" style={{ color: (STATUS_STYLE[i.severity] || STATUS_STYLE.INFO).fg }}>{i.severity === 'ERROR' ? <XCircle className="w-3.5 h-3.5 flex-shrink-0" /> : i.severity === 'INFO' ? <Info className="w-3.5 h-3.5 flex-shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />}<span>{i.text}</span></p>))}</div>)}
 
       {step === 0 && (
         <Table head={['Row', 'Tag', 'Signal', 'IO', 'IS/NIS', 'Loop type', 'SPD', 'Term', 'JB', 'Marshalling', 'System cab.', 'Module', 'Ch.']}>

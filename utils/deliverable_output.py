@@ -30,6 +30,8 @@ import openpyxl.worksheet.properties
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter, range_boundaries
 
+from .cover_colours import explicit_colours
+
 COVER_SHEET_NAMES = {"coversheet", "cover", "coverpage", "documentcover", "titlesheet"}
 DRAFT_TEXT = "DRAFT - NOT APPROVED FOR SUBMISSION"
 
@@ -63,6 +65,7 @@ def _copy_sheet(src, dst_wb, title: str, index: int):
                 d.alignment, d.protection, d.number_format = copy(c.alignment), copy(c.protection), c.number_format
     for m in src.merged_cells.ranges:
         ws.merge_cells(str(m))
+    explicit_colours(src, ws)                # the other workbook's palette would turn grey lines red and white cells green
     for k, dim in src.column_dimensions.items():
         ws.column_dimensions[k].width = dim.width
         ws.column_dimensions[k].hidden = dim.hidden

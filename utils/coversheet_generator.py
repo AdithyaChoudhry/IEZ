@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.styles import PatternFill
 
+from utils.cover_colours import black_borders, explicit_colours
 from utils.file_handler import workbook_to_bytes
 from utils.coversheet_layout import (
     get_col_widths_px,
@@ -185,6 +186,8 @@ def build_preview(project_info: dict, revisions: list[dict], uploaded_images: di
 
         _fill_fields(ws, project_info, revisions)
         _strip_placeholder_highlights(ws)
+        explicit_colours(ws, ws)
+        black_borders(ws)
 
         layout = build_layout(ws)
         col_widths, row_heights = layout["cols"], layout["rows"]
@@ -370,6 +373,8 @@ def generate_cover_sheet(
             wb.properties.title = f"{document_number} - {document_title or ''}".strip(" -")
             wb.properties.subject = document_title or ""
 
+        explicit_colours(ws, ws)                 # a palette number means another colour in another workbook
+        black_borders(ws)
         out_bytes = workbook_to_bytes(wb)
         doc_code = project_info.get("doc_code", "COVER")
         serial_no = project_info.get("serial_no", "")

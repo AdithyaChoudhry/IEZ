@@ -20,6 +20,7 @@ import openpyxl
 
 from .coversheet_template_analyzer import (FIELDS, FIELD_LABELS, NUMBER_PARTS, PART_LABELS, Sheet, TemplateError,
                                            _find_table, _rc, detect_date_format)
+from .cover_colours import black_borders
 from .workbook_assembly import restore_template_fidelity
 
 
@@ -259,6 +260,7 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
         s.sheet_view.tabSelected = s.title == ws.title
     wb.calculation.fullCalcOnLoad = True
 
+    black_borders(ws)                                        # every cover sheet line is black
     buf = io.BytesIO()
     wb.save(buf)
     out = restore_template_fidelity(buf.getvalue(), template_bytes, [ws.title])

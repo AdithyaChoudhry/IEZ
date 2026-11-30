@@ -1,7 +1,7 @@
 /**
  * Loop Wiring Generator
  *
- *   I/O Assignment -> validate -> group by LOOP_NAME -> LOOP TYPE + SPD + TERM = TYPICAL -> one of 42 approved templates
+ *   I/O Assignment -> validate -> group by LOOP_NAME -> LOOP TYPE + SPD + TERM = TYPICAL -> one of 48 typical templates
  *   -> FIELD CODE mapping -> DATA BLOCK -> formula-driven drawing -> trace + validate -> preview -> LOOP_WIRING_GENERATED.xlsx
  */
 import { LoopArt } from '../art/InstrumentArt';
@@ -153,7 +153,7 @@ export default function LoopWiringGenerator() {
   return (
     <div className="space-y-6" data-testid="loop-wiring">
       <PageHeader icon={GitBranch} iconClassName="text-indigo-500" title="Loop Wiring Generator"
-        description="I/O Assignment → LOOP TYPE + SPD + TERMINATION = typical → one of 42 approved templates → FIELD CODE mapping → DATA BLOCK → formula-driven loop drawing." />
+        description="I/O Assignment → LOOP TYPE + SPD + TERMINATION = typical → one of 48 typical templates → FIELD CODE mapping → DATA BLOCK → formula-driven loop drawing." />
       <ProjectSelector />
       {error && <Alert variant="error" title="Error" onClose={() => setError(null)}>{error}</Alert>}
 
@@ -161,8 +161,8 @@ export default function LoopWiringGenerator() {
         hint="The filled IO_ASSIGNMENT sheet. Columns are read by FIELD CODE (LOOP_NAME, TAG, IO_TYPE, LOOP_TYPE, SPD_ARR, TERM_ARR ...), never by position. The file is only read.">
         <div className="flex flex-wrap gap-2 mt-3">
           <Button size="sm" variant="secondary" onClick={() => save('master/io', 'STANDARD_IO_ASSIGNMENT_TEMPLATE_Final.xlsx')}><Download className="w-3.5 h-3.5" />I/O Assignment master</Button>
-          <Button size="sm" variant="secondary" onClick={() => save('master/templates', 'LOOP_TYPICAL_TEMPLATES_FINAL_CORRECTED.xlsx')}><Download className="w-3.5 h-3.5" />Loop typical templates (42)</Button>
-          <Button size="sm" variant="secondary" onClick={() => save('fixture', 'LOOP_WIRING_TEST_FIXTURE_IO_ASSIGNMENT.xlsx')}><FlaskConical className="w-3.5 h-3.5" />Test fixture (all 42 typicals)</Button>
+          <Button size="sm" variant="secondary" onClick={() => save('master/templates', 'LOOP_TYPICAL_TEMPLATES_FINAL_CORRECTED.xlsx')}><Download className="w-3.5 h-3.5" />Loop typical templates (48)</Button>
+          <Button size="sm" variant="secondary" onClick={() => save('fixture', 'LOOP_WIRING_TEST_FIXTURE_IO_ASSIGNMENT.xlsx')}><FlaskConical className="w-3.5 h-3.5" />Test fixture (all 48 typicals)</Button>
         </div>
       </FileUploadCard>
 
@@ -183,7 +183,7 @@ export default function LoopWiringGenerator() {
         <>
           <Card title="Step 3 - Validation result" description={`Sheet ${an.sheet} (field codes in row ${an.header_row}) · ${an.rows} signal rows · ${an.spares} spare row(s) skipped`}>
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              {[['Loops', loops.length, ''], ['PASS', counts.PASS, 'PASS'], ['REVIEW', counts.REVIEW, 'REVIEW'], ['ERROR (not generated)', counts.ERROR, 'ERROR'], ['Template library', an.library_ok ? '42 / 42' : 'INCOMPLETE', an.library_ok ? 'PASS' : 'ERROR']].map(([k, v, s]) => (
+              {[['Loops', loops.length, ''], ['PASS', counts.PASS, 'PASS'], ['REVIEW', counts.REVIEW, 'REVIEW'], ['ERROR (not generated)', counts.ERROR, 'ERROR'], ['Template library', an.library_ok ? 'Complete' : 'INCOMPLETE', an.library_ok ? 'PASS' : 'ERROR']].map(([k, v, s]) => (
                 <div key={k as string} className="rounded-xl p-3" style={{ background: 'var(--s1)', border: '1px solid var(--b1)' }}>
                   <div className="text-xs" style={{ color: 'var(--t1)' }}>{k}</div>
                   <div className="text-xl font-bold" style={{ color: s ? STATUS_STYLE[s as string].fg : 'var(--t0)' }}>{v}</div>
@@ -249,15 +249,15 @@ export default function LoopWiringGenerator() {
           </Card>
         </>)}
 
-      <Card title="Template library & acceptance test" description="The 42 approved typicals are read from LOOP_TYPICAL_TEMPLATES_FINAL_CORRECTED.xlsx; the acceptance test runs the controlled fixture (tests A-J).">
+      <Card title="Template library & acceptance test" description="The 48 loop typicals are read from LOOP_TYPICAL_TEMPLATES_FINAL_CORRECTED.xlsx; the acceptance test runs the controlled fixture (tests A-J).">
         {library && (
           <p className="text-sm flex items-center gap-2 mb-3" style={{ color: library.complete ? '#16a34a' : '#dc2626' }}>
             <Library className="w-4 h-4" />{library.complete ? `Template library complete - ${library.count} / ${library.expected}` : library.error}
           </p>)}
-        <Button variant="secondary" onClick={runSelftest} loading={testing}><FlaskConical className="w-4 h-4" />Run acceptance test (42 combinations + A-J)</Button>
+        <Button variant="secondary" onClick={runSelftest} loading={testing}><FlaskConical className="w-4 h-4" />Run acceptance test (48 combinations + A-J)</Button>
         {selftest && (
           <div className="mt-4 space-y-3">
-            <p className="text-sm font-semibold" style={{ color: selftest.passed ? '#16a34a' : '#dc2626' }}>{selftest.passed ? 'ALL ACCEPTANCE TESTS PASS' : 'ACCEPTANCE TEST FAILURES'} · {selftest.matrix.filter((m: Row) => m.result === 'PASS').length} / 42 template selections · {selftest.loops} loops · {selftest.signals} signals</p>
+            <p className="text-sm font-semibold" style={{ color: selftest.passed ? '#16a34a' : '#dc2626' }}>{selftest.passed ? 'ALL ACCEPTANCE TESTS PASS' : 'ACCEPTANCE TEST FAILURES'} · {selftest.matrix.filter((m: Row) => m.result === 'PASS').length} / {selftest.matrix.length} template selections · {selftest.loops} loops · {selftest.signals} signals</p>
             <Table head={['Test', 'Name', 'Result', 'Detail']} max="max-h-64">
               {selftest.tests.map((t: Row) => <tr key={t.test} className="border-t" style={{ borderColor: 'var(--b1)', color: 'var(--t0)' }}><td className={`${td} font-semibold`}>{t.test}</td><td className={td}>{t.name}</td><td className={td}><Status s={t.result} /></td><td className={td}>{t.detail}</td></tr>)}
             </Table>

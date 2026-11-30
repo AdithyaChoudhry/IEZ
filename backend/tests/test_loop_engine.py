@@ -1,4 +1,4 @@
-"""Loop Wiring engine: 42-template selection, FIELD CODE mapping, validation rules, package integrity, API."""
+"""Loop Wiring engine: typical template selection, FIELD CODE mapping, validation rules, package integrity, API."""
 import copy
 import io
 import sys
@@ -43,8 +43,8 @@ def issues(an, name):
 
 
 # ---- registry / selection ---------------------------------------------------------------------------------------------
-def test_library_has_all_42_templates_read_from_the_workbook(reg):
-    assert reg.complete and len(reg.templates) == 42 and not reg.missing
+def test_library_has_all_48_templates_read_from_the_workbook(reg):
+    assert reg.complete and len(reg.templates) == 48 and not reg.missing
     t = reg.templates["6B-M"]
     assert t.sheet_name == "6B-M_MOV_PANEL_SPD" and [s.io_type for s in t.slots] == ["DI"] * 4 + ["DO"] * 3
     assert reg.templates["4A-D"].max_signals == 7 and reg.templates["1A-M"].max_signals == 1
@@ -63,11 +63,11 @@ def test_missing_template_is_reported_as_library_incomplete(reg):
     assert any(i.code == "TEMPLATE LIBRARY INCOMPLETE" for i in an.global_issues)
 
 
-def test_all_42_combinations_select_the_right_template(reg):
+def test_all_48_combinations_select_the_right_template(reg):
     out = FX.run_acceptance(TPL, IOM)
-    assert [m["result"] for m in out["matrix"]] == ["PASS"] * 42
+    assert [m["result"] for m in out["matrix"]] == ["PASS"] * 48
     assert [t["result"] for t in out["tests"]] == ["PASS"] * 10, out["tests"]
-    assert not out["error_loops"] and out["signals"] == 158
+    assert not out["error_loops"] and out["signals"] == 164
 
 
 @pytest.mark.parametrize("lt,spd,term,expect", [("AI-2W", "A", "M", "1A-M"), ("AI-4W", "B", "M", "2B-M"), ("MOTOR-DOL", "B", "D", "3B-D"), ("MOTOR-VFD", "A", "D", "4A-D"),
@@ -288,14 +288,14 @@ def test_source_without_the_io_assignment_sheet_is_refused():
 def test_generated_workbook_preserves_template_drawings_and_formulas(reg, rows):
     an = run(rows, reg)
     data, stats = GEN.generate_workbook(an, None, "fixture.xlsx")
-    assert stats["sheets"] == 44 and stats["unsupported_formulas"] == 0 and not stats["skipped"]
+    assert stats["sheets"] == 50 and stats["unsupported_formulas"] == 0 and not stats["skipped"]
     z = zipfile.ZipFile(io.BytesIO(data))
     assert z.testzip() is None
     zt = zipfile.ZipFile(io.BytesIO(TPL))
     for i, g in enumerate(GEN.build_gen_loops(an)[0], start=1):
         assert z.read(f"xl/drawings/drawing{i}.xml") == zt.read(g.template.drawing)
     wb = openpyxl.load_workbook(io.BytesIO(data))
-    assert wb.sheetnames[0] == "INDEX" and len(wb.sheetnames) == 45 and len(set(wb.sheetnames)) == 45
+    assert wb.sheetnames[0] == "INDEX" and len(wb.sheetnames) == 51 and len(set(wb.sheetnames)) == 51
     name = stats["sheet_names"]["FX07-F-0001"]
     ws = wb[name]
     assert ws["A1"].value == '="LOOP NAME: "&$AG$2' and ws["AG2"].value == "FX07-F-0001" and ws["AG5"].value == "FX07-FT-0001"
@@ -348,7 +348,7 @@ def test_report_workbook_has_the_traceability_sheets(reg, rows):
     wb = openpyxl.load_workbook(io.BytesIO(GEN.build_report(an, None, "x")))
     assert {"SUMMARY", "GENERATION LOG", "FIELD CODE MAPPING", "MAPPING REPORT", "VALIDATION", "TRACE", "CONDUCTORS"} <= set(wb.sheetnames)
     log = wb["GENERATION LOG"]
-    assert log.max_row == 1 + 158 and log["I2"].value == "1A-M"
+    assert log.max_row == 1 + 164 and log["I2"].value == "1A-M"
 
 
 def test_fixture_workbook_round_trips_and_leaves_the_master_untouched(reg, rows):
@@ -374,12 +374,12 @@ def client():
 
 def test_api_validate_preview_generate_download(client, rows):
     lib = client.get("/api/loop-wiring/engine/library").json()
-    assert lib["complete"] and lib["count"] == 42 and len(lib["templates"]) == 42
+    assert lib["complete"] and lib["count"] == 48 and len(lib["templates"]) == 48
     fx = FX.fixture_workbook(rows, IOM)
     v = client.post("/api/loop-wiring/engine/validate", files={"file": ("IO.xlsx", fx)})
     assert v.status_code == 200, v.text
     j = v.json()
-    assert j["counts"] == {"PASS": 44, "REVIEW": 0, "ERROR": 0} and len(j["loops"]) == 44 and j["loops"][0]["typical"] == "1A-M"
+    assert j["counts"] == {"PASS": 50, "REVIEW": 0, "ERROR": 0} and len(j["loops"]) == 50 and j["loops"][0]["typical"] == "1A-M"
     d = client.get(f"/api/loop-wiring/engine/analysis/{j['analysis_id']}/loop/FX33-MOV-0001").json()
     assert d["step2"]["calculated"] == "6C-M" and d["step2"]["formula"] == "6C-M" and len(d["step3"]) == 7 and len(d["step4"]["rows"]) == 7
     assert d["step5"][0]["nodes"] and d["step6"][0]["nodes"] and all(x["complete"] for x in d["step7"])
@@ -407,5 +407,5 @@ def test_api_rejects_non_assignment_and_unknown_analysis(client):
 
 def test_api_selftest_and_fixture(client):
     st = client.get("/api/loop-wiring/engine/selftest").json()
-    assert st["passed"] and sum(m["result"] == "PASS" for m in st["matrix"]) == 42
+    assert st["passed"] and sum(m["result"] == "PASS" for m in st["matrix"]) == 48
     assert client.get("/api/loop-wiring/engine/fixture").status_code == 200

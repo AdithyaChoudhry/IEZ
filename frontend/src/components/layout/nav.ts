@@ -46,7 +46,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { path: '/io-list', icon: Network, label: 'I/O List', hint: 'Signal list with filters', keywords: 'io signals', color: '#8b5cf6' },
       { path: '/datasheet', icon: FileText, label: 'Data Sheet', hint: 'Smart datasheet wizard', keywords: 'datasheet spec', color: '#f59e0b' },
       { path: '/cable-schedule', icon: Cable, label: 'Cable Schedule', hint: 'Schedule, drum, gland, lug, complete package', keywords: 'gland lug drum cable', color: '#f43f5e' },
-      { path: '/loop-wiring', icon: GitBranch, label: 'Loop Wiring', hint: '42 approved typicals from the I/O Assignment', keywords: 'loop typical io assignment', color: '#eab308' },
+      { path: '/loop-wiring', icon: GitBranch, label: 'Loop Wiring', hint: '48 loop typicals from the I/O Assignment', keywords: 'loop typical io assignment', color: '#eab308' },
       { path: '/cover-sheet', icon: Layers, label: 'Cover Sheet', hint: 'Cover sheets and document register', keywords: 'coversheet register', color: '#14b8a6' },
       { path: '/process-data', icon: ClipboardList, label: 'Process Data Management', hint: 'Requisitions and Master Process DB', keywords: 'process data requisition consolidator master db', color: '#06b6d4' },
     ],

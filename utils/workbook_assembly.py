@@ -104,6 +104,9 @@ _NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 _T_DRAWING = _NS_R + "/drawing"
 _T_IMAGE = _NS_R + "/image"
+_CT_DRAWING = "application/vnd.openxmlformats-officedocument.drawing+xml"
+_SHAPES = re.compile(rb"<(?:\w+:)?(?:sp|cxnSp|grpSp)[\s>/]")           # lines, boxes, connectors: openpyxl cannot keep these
+_AFTER_DRAWING = re.compile(r"<(?:legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|</worksheet>")
 ET.register_namespace("", _NS_REL)          # write <Relationships> with the default namespace like Excel does
 
 
@@ -133,7 +136,8 @@ def _sheet_drawings(z: zipfile.ZipFile) -> dict[str, str]:
 def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str]) -> bytes:
     """
     For each sheet in `sheet_names` that has a drawing in BOTH the template and the output, replace the
-    output's drawing XML by the template's and copy the pictures it references. Anything unexpected
+    output's drawing XML by the template's and copy the pictures it references. A template drawing with shapes (the
+    wires and boxes of a loop diagram) that openpyxl dropped altogether is put back on its sheet. Anything unexpected
     (charts/other relationships, missing parts, a result that does not load) leaves that sheet - or the whole
     workbook - exactly as openpyxl wrote it, so this step can never make the output worse.
     """
@@ -143,11 +147,16 @@ def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_nam
         t_dr, o_dr = _sheet_drawings(zt), _sheet_drawings(zo)
         replace: dict[str, bytes] = {}
         add: dict[str, bytes] = {}
+        overrides: list[str] = []                         # drawing parts the output did not have
+        o_sheets = _sheet_paths(zo)
         n_media = 0
         for name in sheet_names:
-            if name not in t_dr or name not in o_dr:
+            if name not in t_dr:
                 continue
-            t_part, o_part = t_dr[name], o_dr[name]
+            t_part, dropped = t_dr[name], name not in o_dr
+            if dropped and (name not in o_sheets or not _SHAPES.search(zt.read(t_part))):
+                continue                                  # no such sheet, or pictures only (openpyxl keeps those)
+            o_part = f"xl/drawings/restored_drawing{len(overrides) + 1}.xml" if dropped else o_dr[name]
             t_rels_path = posixpath.join(posixpath.dirname(t_part), "_rels", posixpath.basename(t_part) + ".rels")
             rel_xml = ET.fromstring(zt.read(t_rels_path)) if t_rels_path in zt.namelist() else ET.Element(f"{{{_NS_REL}}}Relationships")
             if any(r.get("Type") != _T_IMAGE for r in rel_xml):
@@ -166,6 +175,21 @@ def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_nam
                 ET.SubElement(new_rels, f"{{{_NS_REL}}}Relationship", {"Id": r.get("Id"), "Type": _T_IMAGE, "Target": "/" + dst})
             if not ok:
                 continue
+            if dropped:
+                sheet = o_sheets[name]
+                sheet_rels = posixpath.join(posixpath.dirname(sheet), "_rels", posixpath.basename(sheet) + ".rels")
+                links = (ET.fromstring(zo.read(sheet_rels)) if sheet_rels in zo.namelist()
+                         else ET.Element(f"{{{_NS_REL}}}Relationships"))
+                rid = f"rIdRestored{len(overrides) + 1}"
+                ET.SubElement(links, f"{{{_NS_REL}}}Relationship", {"Id": rid, "Type": _T_DRAWING, "Target": "/" + o_part})
+                xml = zo.read(sheet).decode("utf-8")
+                at = _AFTER_DRAWING.search(xml)
+                if at is None or re.search(r"<drawing\b", xml):
+                    continue
+                xml = xml[:at.start()] + f'<drawing xmlns:r="{_NS_R}" r:id="{rid}"/>' + xml[at.start():]
+                replace[sheet] = xml.encode("utf-8")
+                replace[sheet_rels] = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(links)
+                overrides.append(f'<Override PartName="/{o_part}" ContentType="{_CT_DRAWING}"/>')
             replace[o_part] = zt.read(t_part)
             o_rels_path = posixpath.join(posixpath.dirname(o_part), "_rels", posixpath.basename(o_part) + ".rels")
             replace[o_rels_path] = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(new_rels)
@@ -184,6 +208,8 @@ def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_nam
             extra += f'<Default Extension="{e}" ContentType="{defaults[e]}"/>'
         if extra:
             ct = ct.replace("<Override", extra + "<Override", 1) if "<Override" in ct else ct.replace("</Types>", extra + "</Types>")
+        if overrides:
+            ct = ct.replace("</Types>", "".join(overrides) + "</Types>")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zo.infolist():

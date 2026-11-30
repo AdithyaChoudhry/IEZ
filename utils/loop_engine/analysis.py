@@ -23,7 +23,7 @@ from .source import SourceData, SourceRow
 LOOP_LEVEL_CODES = ("LOOP_SERVICE", "DOC_NO", "DWG_REV", "LOOP_TYPE", "SPD_ARR", "TERM_ARR", "TYPICAL")
 IO_TYPES = ("AI", "AO", "DI", "DO")
 ALLOWED_IO = {"AI-2W": {"AI"}, "AI-4W": {"AI"}, "MOTOR-DOL": {"DI", "DO", "AI"}, "MOTOR-VFD": {"DI", "DO", "AI", "AO"},
-              "PNEU-VALVE": {"DI", "DO"}, "MOV": {"DI", "DO"}, "SWITCH": {"DI"}}
+              "PNEU-VALVE": {"DI", "DO"}, "MOV": {"DI", "DO"}, "SWITCH": {"DI"}, "CV-AO": {"AO"}}
 WIRE_EXPECT = {"AI-2W": "2 WIRE", "AI-4W": "4 WIRE"}
 # DATA BLOCK field whose source FIELD CODE has a different name (explicit contract, still code -> code)
 ALIAS = {"REV": "DWG_REV", "INTERFACE_TAG": "ISO_TAG", "INTERFACE_MODEL": "ISO_MODEL", "INTERFACE_T1": "ISO_IN1", "INTERFACE_T2": "ISO_OUT1"}
@@ -158,12 +158,13 @@ def _read_matrix(io_master: Optional[bytes]) -> dict:
         hdr_i = next(i for i, r in enumerate(rows) if r and r[1] == "FIELD CODE")
         hdr = rows[hdr_i]
         types = {j: str(v).strip() for j, v in enumerate(hdr) if j >= 3 and v and str(v).strip() not in ("CONDITION",)}
+        cond = next((j for j, v in enumerate(hdr) if str(v or "").strip() == "CONDITION"), None)
         for r in rows[hdr_i + 1:]:
             if not r or not r[1] or not re.fullmatch(r"[A-Z][A-Z0-9_]+", str(r[1])):
-                if r and r[0] and str(r[0]).startswith("42 LOOP TYPICALS"):
+                if r and r[0] and re.match(r"\d+ LOOP TYPICALS", str(r[0])):
                     break
                 continue
-            out[str(r[1])] = {types[j]: str(r[j]).strip() for j in types if j < len(r) and r[j] is not None} | {"_condition": str(r[10] or "") if len(r) > 10 else ""}
+            out[str(r[1])] = {types[j]: str(r[j]).strip() for j in types if j < len(r) and r[j] is not None} | {"_condition": str(r[cond] or "") if cond is not None and len(r) > cond else ""}
     except Exception:
         return {}
     return out

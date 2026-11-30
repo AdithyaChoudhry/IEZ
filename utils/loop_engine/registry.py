@@ -3,7 +3,7 @@ Template registry - built from the ACTUAL approved template workbook (LOOP_TYPIC
 
 Nothing about a template's layout is hard-coded here: signal slots (rows, IO types), DATA BLOCK columns, loop-field cells,
 print area and the DATA_FIELDS destination schema (including the REQUIRED column) are all read from the workbook.
-Only the 7 x 3 x 2 naming convention (loop type number, SPD A/B/C, termination M/D) is fixed - that is the contract.
+Only the loop types x 3 x 2 naming convention (loop type number, SPD A/B/C, termination M/D) is fixed - that is the contract.
 """
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ import openpyxl
 from openpyxl.utils import get_column_letter, column_index_from_string
 
 # Fallback only - the real list is read from the I/O Assignment master (LOOKUPS: LOOP TYPE NO. / LOOP TYPE).
-DEFAULT_LOOP_TYPES = [("AI-2W", 1), ("AI-4W", 2), ("MOTOR-DOL", 3), ("MOTOR-VFD", 4), ("PNEU-VALVE", 5), ("MOV", 6), ("SWITCH", 7)]
+DEFAULT_LOOP_TYPES = [("AI-2W", 1), ("AI-4W", 2), ("MOTOR-DOL", 3), ("MOTOR-VFD", 4), ("PNEU-VALVE", 5), ("MOV", 6), ("SWITCH", 7),
+                      ("CV-AO", 8)]
 SPD_VALUES = ("A", "B", "C")
 TERM_VALUES = ("M", "D")
 SPD_NAMES = {"A": "FIELD + PANEL SPD", "B": "PANEL SPD ONLY", "C": "NO SPD"}

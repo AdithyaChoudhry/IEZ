@@ -1,7 +1,7 @@
 """
 Loop Wiring Generator - engine API (replaces the previous Loop Wiring flows behind the same page).
 
-    I/O Assignment -> validate (group by LOOP_NAME, calculate typical, select 1 of 42 templates, map FIELD CODES, trace)
+    I/O Assignment -> validate (group by LOOP_NAME, calculate typical, select the typical template, map FIELD CODES, trace)
                    -> loop selection preview -> per-loop 7-step preview -> GENERATE LOOP WIRING -> LOOP_WIRING_GENERATED.xlsx
 
 The two master workbooks are the authority and are read-only assets:

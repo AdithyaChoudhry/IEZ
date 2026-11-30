@@ -77,7 +77,7 @@ def build_report(analysis: Analysis, generated: Optional[set[str]] = None, sourc
           [["Source I/O Assignment", source_name], ["Sheet read", analysis.source.sheet], ["I/O rows (active)", len(analysis.source.rows)], ["Spare rows (not looped)", analysis.spares],
            ["Loops", len(analysis.loops)], ["PASS", counts["PASS"]], ["REVIEW", counts["REVIEW"]], ["ERROR (not generated)", counts["ERROR"]],
            ["Generated", len(generated) if generated is not None else sum(1 for l in analysis.loops if l.generate)],
-           ["Template library", "complete - 42 / 42" if analysis.registry.complete else "INCOMPLETE: " + ", ".join(analysis.registry.missing + analysis.registry.problems)]],
+           ["Template library", f"complete - {len(analysis.registry.templates)} / {len(analysis.registry.loop_types) * 6}" if analysis.registry.complete else "INCOMPLETE: " + ", ".join(analysis.registry.missing + analysis.registry.problems)]],
           [34, 60])
     sheet("GENERATION LOG", ["LOOP", "SIGNAL", "TAG", "IO TYPE", "SOURCE ROW", "LOOP TYPE", "SPD", "TERM", "CALCULATED TYPICAL", "TEMPLATE", "MAPPED FIELDS", "STATUS", "WHY THIS TEMPLATE"],
           [[L.name, s.sig, s.tag, s.io_type, s.source_row, L.loop_type, L.spd, L.term, L.typical, L.template, sum(1 for m in s.mapping if m["state"] in ("MAPPED", "DERIVED")), s.status,

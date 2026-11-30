@@ -2,7 +2,7 @@
 Controlled test fixture + automated acceptance tests (A-J) for the Loop Wiring engine.
 
 The fixture is built from the EXAMPLE sheet of the I/O Assignment master: one example loop per loop type is replicated for each of the
-42 SPD x termination combinations, changing only LOOP_TYPE / SPD_ARR / TERM_ARR and the fields that depend on them (field SPD, panel SPD,
+SPD x termination combinations, changing only LOOP_TYPE / SPD_ARR / TERM_ARR and the fields that depend on them (field SPD, panel SPD,
 marshalling cabinet / TB / system cable). Every loop gets its own cabinets so that physical terminals and channels never collide.
 The master workbooks are never modified.
 """
@@ -38,6 +38,9 @@ def example_loops(io_master: bytes) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for lt, name in BASE_LOOPS.items():
         out[lt] = [copy.deepcopy(x) for x in rows if x.get("LOOP_NAME") == name]
+    # the master has no worked control valve example: the AI 2-wire one (same field path) turned into an analog output
+    out["CV-AO"] = [{**copy.deepcopy(x), "LOOP_NAME": "XXXX-FCV-0001", "TAG": "XXXX-FCV-0001", "IO_TYPE": "AO", "MODULE_TAG": "AO101",
+                     "MODULE_TYPE": "AO 08", "SIG_DESC": "CONTROL VALVE POSITION COMMAND 4-20 mA"} for x in out["AI-2W"]]
     return out
 
 
@@ -148,7 +151,8 @@ def run_acceptance(template_bytes: bytes, io_master: bytes) -> dict:
         tests.append({"test": code, "name": name, "result": "PASS" if ok else "FAIL", "detail": detail})
 
     npass = sum(1 for m in matrix if m["result"] == "PASS")
-    add("A", "Template selection - 42 combinations", npass == 42 and reg.complete, f"{npass} / 42 PASS; library {'complete' if reg.complete else 'INCOMPLETE'}")
+    total = len(reg.loop_types) * len(SPD_VALUES) * len(TERM_VALUES)
+    add("A", f"Template selection - {total} combinations", npass == total and reg.complete, f"{npass} / {total} PASS; library {'complete' if reg.complete else 'INCOMPLETE'}")
     multi = {lt: [l for l in an.loops if l.loop_type == lt and not l.name.endswith("-IS")] for lt in ("MOTOR-DOL", "MOTOR-VFD", "PNEU-VALVE", "MOV")}
     want = {"MOTOR-DOL": 6, "MOTOR-VFD": 7, "PNEU-VALVE": 3, "MOV": 7}
     ok = all(len(v) == 6 and all(len(l.signals) == want[lt] and l.name in by_sheet for l in v) for lt, v in multi.items())

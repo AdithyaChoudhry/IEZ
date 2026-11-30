@@ -13,7 +13,7 @@ const DESC: Record<string, string> = {
   '/io-list': 'Structured I/O signal lists with per-column filtering and live preview.',
   '/datasheet': 'Datasheet wizard - IODB-assisted, AI spec extraction, engineering approval.',
   '/cable-schedule': 'Cable schedule, drum, gland and lug quantities - or the complete package from one IODB.',
-  '/loop-wiring': 'Loop drawings from the I/O Assignment using the 42 approved typicals.',
+  '/loop-wiring': 'Loop drawings from the I/O Assignment using the 48 loop typicals.',
   '/cover-sheet': 'Cover sheets with WABAG revision control and a connected document register.',
   '/process-data': 'Process data requisitions, consolidation of completed files and the Master Process DB.',
   '/smart-datasheet': 'AI reads tender PDFs by section and pre-fills datasheets per instrument type.',
@@ -28,7 +28,7 @@ const PATH = [
   { code: '02', label: 'Validate', sub: 'Rules engine', icon: CheckCircle2, path: '/validator' },
   { code: '03', label: 'Lists', sub: 'Instrument · I/O', icon: FileSpreadsheet, path: '/instrument-list' },
   { code: '04', label: 'Cables', sub: 'Gland · lug · drum', icon: Cable, path: '/cable-schedule' },
-  { code: '05', label: 'Loops', sub: '42 typicals', icon: GitBranch, path: '/loop-wiring' },
+  { code: '05', label: 'Loops', sub: '48 typicals', icon: GitBranch, path: '/loop-wiring' },
   { code: '06', label: 'Issue', sub: 'Cover sheet', icon: Layers, path: '/cover-sheet' },
 ];
 

@@ -240,6 +240,15 @@ def sync_apply(project_id: str, iodb_file: UploadFile = File(...), base_version:
     return _run(S.sync_apply, db, pid, a, t, iodb_file.filename or "IODB.xlsx", base_version, user.username)
 
 
+@router.post("/projects/{project_id}/rebuild")
+def rebuild(project_id: str, iodb_file: UploadFile = File(...), base_version: int = Form(...), confirm: str = Form(""),
+            user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Start afresh: remove the project's Master Process DB and build a new one from this IODB (confirm = the project ID)."""
+    pid, t = _project(db, project_id), _template()
+    a = _analysis(_iodb(iodb_file), t)                       # an unreadable IODB stops here: nothing is removed
+    return _run(S.rebuild, db, pid, a, t, iodb_file.filename or "IODB.xlsx", base_version, confirm, user.username)
+
+
 @router.get("/projects/{project_id}/master")
 def master_view(project_id: str, search: str = "", name: str = "", measuring: str = "", profile: str = "", coverage: str = "",
                 page: int = 1, size: int = 25, user: User = Depends(get_current_user), db: Session = Depends(get_db)):

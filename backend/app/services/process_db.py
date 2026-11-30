@@ -5,7 +5,8 @@ Rules kept here:
   * columns A-N come only from an IODB synchronisation; an upload never changes them;
   * every change is one database transaction, guarded by the master's version number: a preview made against an older version,
     another IODB or another template is refused and nothing is written;
-  * values are never deleted by a synchronisation or by a blank cell; retired instruments keep theirs outside the current DB.
+  * values are never deleted by a synchronisation or by a blank cell; retired instruments keep theirs outside the current DB;
+  * only "start afresh" (rebuild), confirmed by typing the project ID, removes a project's master with all it holds.
 """
 from __future__ import annotations
 
@@ -150,30 +151,7 @@ def sync_apply(db: Session, project_id: str, a: Analysis, t: Template, filename:
             db.add(m)
             db.flush()
         _claim(db, m, base_version)
-        existing = {i.tag_key: i for i in _instruments(db, m.id, None)}
-        values = _values(db, m.id)
-        now = datetime.utcnow()
-        incoming = set()
-        for position, x in enumerate(a.instruments):
-            incoming.add(x.tag_key)
-            row = existing.get(x.tag_key)
-            if row is None:
-                row = ProcessInstrument(master_id=m.id, tag_key=x.tag_key, tag=x.tag)
-                db.add(row)
-            elif values.get(row.id) and ((row.profile_key or None) != x.profile or row.type_label != x.label):
-                row.review_flag = (f"Instrument type changed from '{row.type_label}' to '{x.label}' on {now:%d.%m.%Y}: "
-                                   "check that the collected process data still applies.")
-            row.tag, row.position, row.current, row.retired_reason = x.tag, position, True, None
-            row.standard_json, row.type_label, row.profile_key, row.updated_at = _j(x.standard), x.label, x.profile, now
-        for key, row in existing.items():
-            if row.current and key not in incoming:
-                row.current, row.updated_at = False, now
-                row.retired_reason = a.excluded.get(key) or "not in the new IODB"
-        m.template_name, m.template_version, m.iodb_sha256, m.iodb_filename = t.name, t.version, a.sha256, filename
-        m.excluded_json, m.synced_by, m.synced_at = _j(a.excluded), user, now
-        db.add(ProcessBatch(master_id=m.id, kind="iodb sync", status="applied", base_version=base_version, iodb_sha256=a.sha256,
-                            template_version=t.version, files_json=_j([{"file": filename, "sha256": a.sha256}]),
-                            result_json=_j(preview["counts"]), created_by=user, applied_at=now))
+        _write_iodb(db, m, a, t, filename, user, "iodb sync", base_version, preview["counts"])
         db.commit()
     except IntegrityError:                                                   # two people initialising the same project at once
         db.rollback()
@@ -183,6 +161,74 @@ def sync_apply(db: Session, project_id: str, a: Analysis, t: Template, filename:
         raise
     return {**preview, "applied": True, "version": get_master(db, project_id).version,
             "message": "Master Process DB initialised." if preview["initialisation"] else "Master Process DB synchronised with the IODB."}
+
+
+def _write_iodb(db: Session, m: ProcessMaster, a: Analysis, t: Template, filename: str, user: str, kind: str, base_version: int,
+                result: dict) -> None:
+    """Write the IODB's instruments into the master and record the batch. The caller commits."""
+    existing = {i.tag_key: i for i in _instruments(db, m.id, None)}
+    values = _values(db, m.id)
+    now = datetime.utcnow()
+    incoming = set()
+    for position, x in enumerate(a.instruments):
+        incoming.add(x.tag_key)
+        row = existing.get(x.tag_key)
+        if row is None:
+            row = ProcessInstrument(master_id=m.id, tag_key=x.tag_key, tag=x.tag)
+            db.add(row)
+        elif values.get(row.id) and ((row.profile_key or None) != x.profile or row.type_label != x.label):
+            row.review_flag = (f"Instrument type changed from '{row.type_label}' to '{x.label}' on {now:%d.%m.%Y}: "
+                               "check that the collected process data still applies.")
+        row.tag, row.position, row.current, row.retired_reason = x.tag, position, True, None
+        row.standard_json, row.type_label, row.profile_key, row.updated_at = _j(x.standard), x.label, x.profile, now
+    for key, row in existing.items():
+        if row.current and key not in incoming:
+            row.current, row.updated_at = False, now
+            row.retired_reason = a.excluded.get(key) or "not in the new IODB"
+    m.template_name, m.template_version, m.iodb_sha256, m.iodb_filename = t.name, t.version, a.sha256, filename
+    m.excluded_json, m.synced_by, m.synced_at = _j(a.excluded), user, now
+    db.add(ProcessBatch(master_id=m.id, kind=kind, status="applied", base_version=base_version, iodb_sha256=a.sha256,
+                        template_version=t.version, files_json=_j([{"file": filename, "sha256": a.sha256}]),
+                        result_json=_j(result), created_by=user, applied_at=now))
+
+
+def rebuild(db: Session, project_id: str, a: Analysis, t: Template, filename: str, base_version: int, confirm: str, user: str) -> dict:
+    """
+    Start afresh: the project's master - instruments, process values, history and previews - is removed for good and a new one
+    is built from this IODB, all in one transaction. `confirm` is the project ID as typed by the user.
+    """
+    if (confirm or "").strip() != project_id:
+        raise ProcessDbError(f"Type the project ID '{project_id}' to confirm. Nothing was removed.")
+    if not a.instruments:
+        raise ProcessDbError("The IODB holds no eligible physical instrument: nothing was removed.")
+    old = require_master(db, project_id)
+    if old.version != base_version:
+        raise ProcessDbError("The Master Process DB changed since this screen was loaded. Check it again: nothing was removed.", 409)
+    try:
+        _claim(db, old, base_version)                                        # a concurrent change stops the removal
+        ids = db.query(ProcessInstrument.id).filter(ProcessInstrument.master_id == old.id)
+        removed = {"values": db.query(ProcessValue).filter(ProcessValue.instrument_id.in_(ids)).delete(synchronize_session=False),
+                   "history": db.query(ProcessHistory).filter_by(master_id=old.id).delete(synchronize_session=False),
+                   "instruments": db.query(ProcessInstrument).filter_by(master_id=old.id).delete(synchronize_session=False)}
+        db.query(ProcessBatch).filter_by(master_id=old.id).delete(synchronize_session=False)
+        db.query(ProcessMaster).filter_by(id=old.id).delete(synchronize_session=False)
+        db.expunge(old)
+        # the version keeps growing, so open screens see the change and reload
+        m = ProcessMaster(project_id=project_id, version=base_version + 1, template_name=t.name, template_version=t.version,
+                          iodb_sha256=a.sha256)
+        db.add(m)
+        db.flush()
+        _write_iodb(db, m, a, t, filename, user, "start afresh", base_version, {"removed": removed, "total": len(a.instruments)})
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise ProcessDbError("Someone else changed the Master Process DB meanwhile. Nothing was removed: check it again.", 409)
+    except Exception:
+        db.rollback()
+        raise
+    return {"removed": removed, "instruments": len(a.instruments), "version": get_master(db, project_id).version,
+            "message": f"The Master Process DB was built afresh from {filename}: {len(a.instruments)} instruments. Removed "
+                       f"{removed['instruments']} instruments, {removed['values']} process values and {removed['history']} history entries."}
 
 
 def _claim(db: Session, master: ProcessMaster, base_version: int) -> None:

@@ -6,6 +6,7 @@ import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 import Alert from '../../ui/Alert';
 import SyncPanel from './SyncPanel';
+import StartAfresh from './StartAfresh';
 import { Stats, downloadFile, errorText, inputClass, inputStyle, muted, strong, type MasterStatus } from './shared';
 
 interface Row { s_no: number; tag: string; standard: Record<string, string>; type: string; flag: string | null; values: Record<string, string | number>;
@@ -77,6 +78,7 @@ export default function MasterTab({ file, project, status, onChanged }: {
       )}
 
       <SyncPanel file={file} project={project} status={status} onSynced={onChanged} />
+      <StartAfresh file={file} project={project} status={status} onDone={onChanged} />
 
       {view && (
         <Card title={`Instruments (${view.total})`}>

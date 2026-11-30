@@ -27,10 +27,8 @@ def generate(client, files, data=None, values=None):
 
 
 # ── covers built by the real Cover Sheet engine ──────────────────────────────────────────────────────────────────────
-def make_cover(pmc="PDIL", client="GAIL (INDIA) LTD", project="SETTING UP OF A POND, ZLD PLANT", revs=None, parts=None, edit=None, raw=False) -> bytes:
-    """A cover sheet workbook (bytes) from utils.coversheet_generator - the same engine the Cover Sheet Generator uses. `edit(ws)` may change it.
-    The engine leaves the template's own sample revision rows (20 and 22) where no revision is written to them; unless `raw`, those leftovers
-    are cleared here so the cover is the one a clean engine would produce."""
+def make_cover(pmc="PDIL", client="GAIL (INDIA) LTD", project="SETTING UP OF A POND, ZLD PLANT", revs=None, parts=None, edit=None) -> bytes:
+    """A cover sheet workbook (bytes) from utils.coversheet_generator - the same engine the Cover Sheet Generator uses. `edit(ws)` may change it."""
     import io
     import openpyxl
     from utils.coversheet_generator import generate_cover_sheet
@@ -43,18 +41,9 @@ def make_cover(pmc="PDIL", client="GAIL (INDIA) LTD", project="SETTING UP OF A P
         {"rev_no": "02", "date": "24-11-2026", "description": "Revised as per Comments", "prepared_by": "AKB", "checked_by": "AG", "approved_by": "VE"}]
     data, _n, err = generate_cover_sheet(info, revs, document_number="PC286-10P195-I0010-201", document_title="INSTRUMENT CABLE SCHEDULE")
     assert err is None, err
-    if edit or not raw:
-        from utils.coversheet_generator import _REVISION_ROWS
+    if edit:
         wb = openpyxl.load_workbook(io.BytesIO(data))
-        if not raw:
-            ws0 = wb.worksheets[0]
-            for row in (r for r in _REVISION_ROWS if r not in _REVISION_ROWS[:len(revs)]):
-                for col in "ABCIJKLMNO":
-                    cell = ws0[f"{col}{row}"]
-                    if type(cell).__name__ != "MergedCell":
-                        cell.value = None
-        if edit:
-            edit(wb.worksheets[0])
+        edit(wb.worksheets[0])
         out = io.BytesIO()
         wb.save(out)
         data = out.getvalue()

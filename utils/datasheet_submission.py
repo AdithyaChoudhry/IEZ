@@ -3,7 +3,7 @@ datasheet_submission.py - the finishing step of the Datasheet Generator's output
 cover sheet is in it). Engineering values are never changed.
 
   * no INDEX sheet
-  * cover sheet: no cell highlights, black text, black borders, no left-over revision rows of the standard cover template
+  * cover sheet: no cell highlights, black text, black borders
   * the datasheet's header cells that pointed at the template's old cover sheet show the real values (screen header first,
     then the cover sheet's details); links to other workbooks are removed
   * Annexure-I: every column wide enough for its text, a wide REMARKS column, wrapped tag rows, one A3 page wide
@@ -150,14 +150,7 @@ def _drop_broken_names(wb) -> None:
 
 
 # ── cover sheet ──────────────────────────────────────────────────────────────
-def _style_cover(ws, cover: Optional[dict]) -> None:
-    if cover and cover.get("standard"):
-        from .coversheet_generator import _REVISION_ROWS
-        for r in _REVISION_ROWS[int(cover.get("revision_count") or 0):]:   # the template carries a sample revision row
-            for col in "ABCILO":
-                cell = ws[f"{col}{r}"]
-                if not isinstance(cell, MergedCell):
-                    cell.value = None
+def _style_cover(ws) -> None:
     for row in ws.iter_rows():
         for cell in row:
             if not cell.has_style:
@@ -503,7 +496,7 @@ def mark_formats_applied(data: bytes) -> bytes:
 
 def finish(data: bytes, header: Optional[dict] = None, cover: Optional[dict] = None) -> bytes:
     """`header`: values typed on the Datasheet screen. `cover`: None when the document keeps the template's own cover
-    sheet (or has none), else {"values": {...}, "revision_count": n, "standard": bool} of the cover sheet put in."""
+    sheet (or has none), else {"values": {...}} of the cover sheet put in."""
     wb = openpyxl.load_workbook(io.BytesIO(data), keep_links=False)
     for ws in list(wb.worksheets):
         if _is_index(ws) and len(wb.worksheets) > 1:
@@ -515,7 +508,7 @@ def finish(data: bytes, header: Optional[dict] = None, cover: Optional[dict] = N
     _drop_broken_names(wb)
     for ws in wb.worksheets:
         if ws.title == cover_name:
-            _style_cover(ws, cover)
+            _style_cover(ws)
             continue
         _plain_colours(wb, ws)
         if _is_annexure_1(ws):

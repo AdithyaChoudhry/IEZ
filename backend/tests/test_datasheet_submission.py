@@ -26,8 +26,7 @@ from test_datasheet_library import iodb_for, tags_for  # noqa: E402
 
 REV = {"rev_no": "0", "date": "2026-11-27", "description": "ISSUED FOR REVIEW", "prepared_by": "AB", "checked_by": "CD",
        "approved_by": "EF"}
-CTX = {"standard": True, "revision_count": 1,
-       "values": {"client": "ACME", "consultant": "PMC LTD", "project": "DEMO PROJECT", "vatech_doc_no": "J1-P1-I0003-117",
+CTX = {"values": {"client": "ACME", "consultant": "PMC LTD", "project": "DEMO PROJECT", "vatech_doc_no": "J1-P1-I0003-117",
                   "rev": "0", "prepared_by": "AB", "date": "2026-11-27"}}
 N = 6
 
@@ -93,10 +92,9 @@ def test_the_cover_has_no_highlight_and_only_black_text_and_borders(radar):
 
 
 def test_the_cover_lists_only_the_entered_revisions(radar):
-    before, after = sheet(radar[0], "COVER SHEET"), sheet(radar[1], "COVER SHEET")
-    assert before["C20"].value == "ISSUED FOR APPROVAL"          # the template's sample row, never part of a document
-    assert after["C20"].value is None and after["A20"].value is None
-    assert after["C22"].value == "ISSUED FOR REVIEW" and after["A24"].value == "REV"
+    ws = sheet(radar[1], "COVER SHEET")
+    assert ws["C20"].value is None and ws["A20"].value is None
+    assert ws["C22"].value == "ISSUED FOR REVIEW" and ws["A24"].value == "REV"
 
 
 def test_header_cells_show_the_cover_values(radar):

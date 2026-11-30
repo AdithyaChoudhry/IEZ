@@ -155,11 +155,10 @@ def test_too_long_input_is_refused():
     assert M.resolve(read(), {"location": "x" * 500}).unresolved[0].status == "invalid"
 
 
-def test_a_single_revision_cover_with_the_engines_leftover_sample_row_is_reported_not_guessed():
-    """The Cover Sheet engine leaves its template's sample revision row (1 / 04.02.2026) when only one revision is written."""
+def test_a_single_revision_cover_lists_only_that_revision():
+    """The Cover Sheet template carries sample revision rows (1 / 04.02.2026): none of them reaches a generated cover."""
     revs = [{"rev_no": "01", "date": "05-06-2026", "description": "x", "prepared_by": "a", "checked_by": "b", "approved_by": "c"}]
-    c = M.read_cover_header(make_cover(revs=revs, raw=True))
-    assert c.problems["date"][0] == "conflict" and c.values["date"] == ""
-    assert "04.02.2026" in c.suggestions["date"] and "05-06-2026" in c.suggestions["date"]
+    c = M.read_cover_header(make_cover(revs=revs))
+    assert "date" not in c.problems and c.values["date"] and "2026" in c.values["date"] and "02.2026" not in c.values["date"]
     blank = [{"rev_no": "01", "date": "", "description": "x", "prepared_by": "a", "checked_by": "b", "approved_by": "c"}]
-    assert M.read_cover_header(make_cover(revs=blank, raw=True)).problems["date"][0] == "conflict"      # the stale date is never used silently
+    assert M.read_cover_header(make_cover(revs=blank)).problems["date"][0] == "missing"      # no stale date takes its place

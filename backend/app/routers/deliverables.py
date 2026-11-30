@@ -57,20 +57,19 @@ def _safe(name: str) -> str:
 
 
 # ── used by the generators ───────────────────────────────────────────────────
-def _cover_context(db: Session, resolution: dict, standard: bool) -> Optional[dict]:
+def _cover_context(db: Session, resolution: dict) -> dict:
     """The saved values of the inserted cover sheet, for the header cells of the document behind it."""
     try:
         details = DC.details(db, resolution["project_id"], resolution["doc_type"], resolution["sub_key"])
         info, revisions = details["project_info"] or {}, details["revisions"] or []
         latest = revisions[-1] if revisions else {}
-        return {"standard": standard, "revision_count": len(revisions),
-                "values": {"client": info.get("client"), "consultant": info.get("pmc"),
+        return {"values": {"client": info.get("client"), "consultant": info.get("pmc"),
                            "project": info.get("project_description"),
                            "vatech_doc_no": (resolution["record"] or {}).get("document_number"),
                            "rev": resolution["revision"], "prepared_by": latest.get("prepared_by"), "date": latest.get("date")}}
     except Exception:
         logger.exception("Cover values could not be read")
-        return {"standard": False, "revision_count": 0, "values": {}}
+        return {"values": {}}
 
 
 def finalize(user_id, module: str, project_id: Optional[str], data: bytes, filename: str, *, sub_key: str = "",
@@ -86,7 +85,7 @@ def finalize(user_id, module: str, project_id: Optional[str], data: bytes, filen
     `composed` (optional, I/O List standard document): {"bytes": the finished workbook, its cover already inserted, "cover_sheet": name or
     None, "pdf": the PDF of exactly that workbook or None, "renderer": workbook -> PDF}; the workbook is then served as it is.
     `finisher` (optional, datasheets): (workbook or zip, file name, cover context or None) -> the finished document, which also
-    carries its own print layout. The cover context is {"values", "revision_count", "standard"} of the cover that was put in.
+    carries its own print layout. The cover context is {"values": {...}} of the cover that was put in.
     """
     own = db is None
     db = db or SessionLocal()
@@ -116,7 +115,7 @@ def finalize(user_id, module: str, project_id: Optional[str], data: bytes, filen
             filename = _safe(f"{r['record']['document_number']}_{r['revision']}_{DC.DOC_TYPES[module]['label']}") + "." + ext
             info.update(applied=True, draft=draft, custom_template=bool(custom_template), warnings=warnings)
             if finisher is not None:
-                context = _cover_context(db, r, standard=custom_template is None)
+                context = _cover_context(db, r)
     except DC.CoverError as e:
         info.update(applied=False, message=str(e))
     except Exception as e:                                       # the engineering output is never lost to a cover problem

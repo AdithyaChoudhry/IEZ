@@ -9,6 +9,7 @@ edits (cell formatting overrides, image placements).
 import base64
 import os
 from openpyxl import load_workbook
+from openpyxl.cell.cell import MergedCell
 from openpyxl.styles import PatternFill
 
 from utils.file_handler import workbook_to_bytes
@@ -44,6 +45,8 @@ TEMPLATE_PATH = next(
 # PREPARED BY/CHECKED BY/APPROVED BY for that slot.
 _REVISION_ROWS = [22, 20, 19, 18, 17, 16, 15]
 MAX_REVISIONS = len(_REVISION_ROWS)
+_REVISION_HEADING_ROW = 24
+_REVISION_COLUMNS = "ABCILO"          # rev, date, description, prepared / checked / approved by
 
 # Column indices (0-based) for the prepared/checked/approved-by columns
 # within a revision row, used for default signature placement.
@@ -72,6 +75,18 @@ def _strip_placeholder_highlights(ws):
                 cell.fill = _NO_FILL
 
 
+def _clear_sample_revisions(ws):
+    """The template carries sample revision entries: a cover lists only the revisions that were entered. Only a sheet with
+    the standard table (its REV heading under the entry rows) is touched, so another layout keeps its own content."""
+    if not str(ws[f"A{_REVISION_HEADING_ROW}"].value or "").strip().upper().startswith("REV"):
+        return
+    for row in _REVISION_ROWS:
+        for col in _REVISION_COLUMNS:
+            cell = ws[f"{col}{row}"]
+            if not isinstance(cell, MergedCell):
+                cell.value = None
+
+
 def _fill_fields(ws, project_info, revisions):
     # --- Title block / ID strip ---
     ws["G2"] = project_info.get("doc_title_short", "")
@@ -97,6 +112,7 @@ def _fill_fields(ws, project_info, revisions):
     ws["E14"] = project_info.get("discipline", "")
 
     # --- Revision table (oldest -> _REVISION_ROWS[0], newest -> highest index) ---
+    _clear_sample_revisions(ws)
     for idx, rev in enumerate(revisions):
         row = _REVISION_ROWS[idx]
         ws[f"A{row}"] = rev.get("rev_no", "")

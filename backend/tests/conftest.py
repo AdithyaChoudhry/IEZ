@@ -2,6 +2,7 @@
 import io
 import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import openpyxl
@@ -24,6 +25,9 @@ from app.config import settings                                        # noqa: E
 import app.models.document_registry  # noqa: E402,F401  (register tables)
 
 
+# An .xlsx records when it was saved, and a file's identity is the hash of its bytes: the builders keep the first result,
+# so "the same file" stays the same file when the clock ticks during a test.
+@lru_cache(maxsize=None)
 def make_iodb(tag_prefix: str = "LT", n: int = 5, extra_row: bool = False) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -38,6 +42,7 @@ def make_iodb(tag_prefix: str = "LT", n: int = 5, extra_row: bool = False) -> by
     return buf.getvalue()
 
 
+@lru_cache(maxsize=None)
 def make_xlsx(rows: int = 3) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active

@@ -12,6 +12,7 @@ import Alert from '../ui/Alert';
 import RequisitionTab from './processdata/RequisitionTab';
 import ConsolidatorTab from './processdata/ConsolidatorTab';
 import MasterTab from './processdata/MasterTab';
+import DatabasePanel from './processdata/DatabasePanel';
 import { Stats, errorText, muted, type Analysis, type MasterStatus, type TemplateInfo } from './processdata/shared';
 
 const TABS = [['requisition', 'Requisition Generator'], ['consolidator', 'Process DB Consolidator'], ['master', 'Master Process DB']] as const;
@@ -46,6 +47,12 @@ export default function ProcessDataManagement() {
       .catch((e) => { if (projectRef.current === asked) { setStatus(null); setStatusError(errorText(e, 'The project status could not be read.')); } });
   }, []);
   useEffect(() => { setStatus(null); setStatusError(''); refresh(); }, [project, refresh]);
+  // another tab or user may have changed the database: look again on return and when a database screen is opened
+  useEffect(() => {
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [refresh]);
+  useEffect(() => { if (tab !== 'requisition') refresh(); }, [tab, refresh]);
 
   const chooseFile = (f: File | null) => { iodbSeq.current += 1; setFile(f); setAnalysis(null); setError(''); setBusy(false); };
 
@@ -86,7 +93,7 @@ export default function ProcessDataManagement() {
       </div>
 
       {error && <Alert variant="error" title="Process Data Management" onClose={() => setError('')}>{error}</Alert>}
-      {statusError && <Alert variant="error" onClose={() => setStatusError('')}>{statusError}</Alert>}
+      {statusError && tab === 'requisition' && <Alert variant="error" onClose={() => setStatusError('')}>{statusError}</Alert>}
 
       <div hidden={tab === 'consolidator'}>
         <SharedIodbCard title={tab === 'master' ? 'Project IODB' : 'Step 1 — Upload IODB'} icon={Upload} file={file} onChange={chooseFile}>
@@ -120,11 +127,17 @@ export default function ProcessDataManagement() {
           </details>)}
       </div>
 
+      <div hidden={tab === 'requisition'}>
+        <DatabasePanel key={project} project={project} status={current} statusError={statusError} sharedIodb={file} onRetry={refresh} onChanged={refresh} />
+        {!project && <Alert variant="warning" title="No project selected">Select a project to open its Process DB.</Alert>}
+      </div>
+
+      {/* a replaced or reset database gets fresh screens: nothing of the earlier one stays on them */}
       <div hidden={tab !== 'consolidator'}>
-        <ConsolidatorTab project={project} status={current} onChanged={refresh} onViewMaster={() => setTab('master')} />
+        <ConsolidatorTab key={`${project}:${current?.database?.id || ''}`} project={project} status={current} onChanged={refresh} onViewMaster={() => setTab('master')} />
       </div>
       <div hidden={tab !== 'master'}>
-        <MasterTab file={file} project={project} status={current} onChanged={refresh} />
+        <MasterTab key={`${project}:${current?.database?.id || ''}`} file={file} project={project} status={current} onChanged={refresh} />
       </div>
     </div>
   );

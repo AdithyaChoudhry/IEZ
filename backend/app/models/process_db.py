@@ -6,7 +6,7 @@ database change. Retired instruments and their values are kept. Only new tables:
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Integer, LargeBinary, String, Text, UniqueConstraint
 
 from ..auth.models import Base
 
@@ -93,3 +93,50 @@ class ProcessHistory(Base):
     uploaded_at     = Column(DateTime, nullable=True)
     by              = Column(String, nullable=False)
     at              = Column(DateTime, default=datetime.utcnow)
+
+
+# ── database lifecycle (new tables only) ──────────────────────────────────────────────────────────────────────
+class ProcessContext(Base):
+    """One row per project: which database is active, where it came from, and the highest version ever used."""
+    __tablename__ = "process_contexts"
+    id              = Column(Integer, primary_key=True, index=True)
+    project_id      = Column(String, unique=True, index=True, nullable=False)
+    last_version    = Column(Integer, nullable=False, default=0)            # versions never restart: stale requests stay stale
+    database_uid    = Column(String, nullable=True)                         # None while no database is active
+    source_type     = Column(String, nullable=True)                         # iodb | process_db
+    source_filename = Column(String, nullable=True)
+    source_sha256   = Column(String, nullable=True)
+    created_at      = Column(DateTime, nullable=True)
+    created_by      = Column(String, nullable=True)
+    updated_at      = Column(DateTime, nullable=True)
+    updated_by      = Column(String, nullable=True)
+
+
+class ProcessSourceFile(Base):
+    """The Process DB workbook a database was restored from, exactly as uploaded."""
+    __tablename__ = "process_source_files"
+    id           = Column(Integer, primary_key=True, index=True)
+    project_id   = Column(String, index=True, nullable=False)
+    database_uid = Column(String, index=True, nullable=False)
+    filename     = Column(String, nullable=False)
+    sha256       = Column(String, nullable=False)
+    content      = Column(LargeBinary, nullable=False)
+    uploaded_by  = Column(String, nullable=False)
+    uploaded_at  = Column(DateTime, default=datetime.utcnow)
+
+
+class ProcessArchive(Base):
+    """A database that was reset or replaced: instruments, values, history and batches (gzipped JSON). Never active again."""
+    __tablename__ = "process_archives"
+    id              = Column(Integer, primary_key=True, index=True)
+    project_id      = Column(String, index=True, nullable=False)
+    database_uid    = Column(String, nullable=True)
+    reason          = Column(String, nullable=False)                        # reset | replaced
+    version         = Column(Integer, nullable=False)
+    source_type     = Column(String, nullable=True)
+    source_filename = Column(String, nullable=True)
+    instruments     = Column(Integer, nullable=False, default=0)
+    values          = Column("value_count", Integer, nullable=False, default=0)
+    data            = Column(LargeBinary, nullable=False)
+    archived_by     = Column(String, nullable=False)
+    archived_at     = Column(DateTime, default=datetime.utcnow)

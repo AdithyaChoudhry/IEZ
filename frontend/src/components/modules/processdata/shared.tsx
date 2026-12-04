@@ -18,6 +18,9 @@ export interface MasterStatus {
   template?: { name: string; version: string; current: boolean }; instruments?: number; with_data?: number;
   coverage?: { complete: number; partial: number; pending: number; unmapped: number }; flagged?: number; retired?: number;
   values_outside_schema?: string[];
+  token?: number; completeness?: { mapped: number; filled: number; percent: number | null };
+  database?: { id: string; source_type: string; source_filename: string; schema_version: string; created_at: string | null;
+    created_by: string | null; updated_at: string | null; updated_by: string | null };
 }
 
 export const inputClass = 'border rounded-lg px-3 py-1.5 text-sm max-w-full';

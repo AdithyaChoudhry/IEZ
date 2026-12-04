@@ -22,6 +22,9 @@ from ..models.document_registry import Project
 
 sys.path.insert(0, '/app')
 from ..services import process_db as S  # noqa: E402
+from ..services import process_db_lifecycle as L  # noqa: E402
+from ..services import process_db_state as State  # noqa: E402
+from utils.process_db import restore as Restore  # noqa: E402
 from utils.process_db import workbook as W  # noqa: E402
 from utils.process_db.instruments import IodbError, analyze_iodb, type_listing  # noqa: E402
 from utils.process_db.template import TemplateError, load_template  # noqa: E402
@@ -257,8 +260,9 @@ def master_view(project_id: str, search: str = "", name: str = "", measuring: st
 
 @router.get("/projects/{project_id}/master/download")
 def master_download(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    data, filename, count = _run(S.export, db, _project(db, project_id), _template())
-    return _download(data, filename, {"instruments": count})
+    pid = _project(db, project_id)
+    data, filename, count = _run(S.export, db, pid, _template())
+    return _download(data, filename, {"instruments": count, "version": State.token(db, pid)})
 
 
 @router.post("/projects/{project_id}/instruments/reviewed")
@@ -268,9 +272,10 @@ def reviewed(project_id: str, tag: str = Form(...), user: User = Depends(get_cur
 
 
 @router.post("/projects/{project_id}/consolidate/preview")
-def consolidate_preview(project_id: str, files: List[UploadFile] = File(...), user: User = Depends(get_current_user),
-                        db: Session = Depends(get_db)):
+def consolidate_preview(project_id: str, files: List[UploadFile] = File(...), database_id: str = Form(""),
+                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     pid, t = _project(db, project_id), _template()
+    _same_database(db, pid, database_id)
     if len(files) > _MAX_FILES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Upload at most {_MAX_FILES} files at a time.")
     uploads = [(f.filename or "file.xlsx", f.file.read(21 * 1024 * 1024)) for f in files]
@@ -278,18 +283,111 @@ def consolidate_preview(project_id: str, files: List[UploadFile] = File(...), us
 
 
 @router.post("/projects/{project_id}/consolidate/{batch_id}/apply")
-def consolidate_apply(project_id: str, batch_id: int, decisions: str = Form("{}"), user: User = Depends(get_current_user),
-                      db: Session = Depends(get_db)):
+def consolidate_apply(project_id: str, batch_id: int, decisions: str = Form("{}"), base_version: Optional[int] = Form(None),
+                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     pid, t = _project(db, project_id), _template()
+    if base_version is not None and State.token(db, pid) != base_version:      # the database was changed, replaced or reset
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=L.CHANGED)
     try:
         chosen = json.loads(decisions)
         if not isinstance(chosen, dict):
             raise ValueError
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The decisions are not valid.")
-    return _run(S.apply_batch, db, pid, batch_id, chosen, t, user.username)
+    try:
+        return _run(S.apply_batch, db, pid, batch_id, chosen, t, user.username)
+    except HTTPException:
+        raise
+    except Exception as exc:                                               # the transaction was rolled back
+        db.rollback()
+        try:
+            State.audit(db, pid, "process_db_save_failed", user.username, operation="consolidation", error=type(exc).__name__)
+            db.commit()
+        except Exception:
+            db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=L.SAVE_FAILED)
 
 
 @router.get("/projects/{project_id}/history")
 def history(project_id: str, tag: str = "", field: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _run(S.history, db, _project(db, project_id), tag, field)
+
+
+# ── database lifecycle: create, restore from a workbook, reset ────────────────────────────────────────────────
+def _same_database(db: Session, pid: str, database_id: str) -> None:
+    """A screen that names the database it is working on is refused once that database is no longer the active one."""
+    if not database_id:
+        return
+    m = S.get_master(db, pid)
+    if m is None or State.describe(db, m)["id"] != database_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=L.CHANGED)
+
+
+def _active(db: Session, pid: str, t) -> Optional[dict]:
+    st = S.status(db, pid, t)
+    if not st["initialised"]:
+        return None
+    return {"instruments": st["instruments"], "with_data": st["with_data"], "source_filename": st["database"]["source_filename"]}
+
+
+@router.post("/projects/{project_id}/create/preview")
+def create_preview(project_id: str, iodb_file: UploadFile = File(...), user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """What a new database built from this IODB would hold. Nothing is changed."""
+    pid, t = _project(db, project_id), _template()
+    name = iodb_file.filename or "IODB.xlsx"
+    a = _analysis(_iodb(iodb_file), t)
+    return {"filename": name, "sha256": a.sha256, "base_version": State.token(db, pid), "instruments": len(a.instruments),
+            "without_profile": sum(1 for x in a.instruments if not x.profile), "summary": a.summary, "notes": a.notes,
+            "review": a.review[:200], "active": _active(db, pid, t)}
+
+
+@router.post("/projects/{project_id}/create")
+def create(project_id: str, iodb_file: UploadFile = File(...), base_version: int = Form(...), iodb_sha256: str = Form(...),
+           replace: bool = Form(False), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    pid, t = _project(db, project_id), _template()
+    name = iodb_file.filename or "IODB.xlsx"
+    a = _analysis(_iodb(iodb_file), t)
+    if a.sha256 != iodb_sha256:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This is not the IODB that was reviewed. Review it again.")
+    done = _run(L.create_from_iodb, db, pid, a, t, name, base_version, replace, user.username)
+    done["message"] = ("Master Process DB replaced successfully." if done["replaced"]
+                       else "New Master Process DB created and saved successfully.")
+    return done
+
+
+def _inspect(file: UploadFile, t, pid: str, sheet: str) -> tuple[dict, bytes]:
+    data = file.file.read(21 * 1024 * 1024)
+    name = re.sub(r"[^\w .()\[\]&+,-]", "_", (file.filename or "Process_DB.xlsx").replace("\\", "/").split("/")[-1])[:200]
+    try:
+        return Restore.inspect(data, name, t, pid, sheet), data
+    except W.WorkbookError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.post("/projects/{project_id}/restore/preview")
+def restore_preview(project_id: str, file: UploadFile = File(...), sheet: str = Form(""),
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The import review of a Process DB workbook. The active database is not touched."""
+    pid, t = _project(db, project_id), _template()
+    found, _ = _inspect(file, t, pid, sheet)
+    return {**Restore.review_of(found, t), "base_version": State.token(db, pid), "active": _active(db, pid, t)}
+
+
+@router.post("/projects/{project_id}/restore")
+def restore(project_id: str, file: UploadFile = File(...), sheet: str = Form(""), base_version: int = Form(...),
+            sha256: str = Form(...), replace: bool = Form(False), acknowledged: bool = Form(False),
+            user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    pid, t = _project(db, project_id), _template()
+    found, data = _inspect(file, t, pid, sheet)
+    if found["sha256"] != sha256 or found["needs_sheet"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This is not the workbook that was reviewed. Review it again.")
+    done = _run(L.restore, db, pid, found, data, t, base_version, replace, acknowledged, user.username)
+    done["message"] = ("Master Process DB replaced successfully." if done["replaced"]
+                       else "Existing Process DB restored and saved successfully.")
+    return done
+
+
+@router.post("/projects/{project_id}/reset")
+def reset(project_id: str, base_version: int = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _run(L.reset, db, _project(db, project_id), base_version, user.username)

@@ -82,7 +82,7 @@ def test_a_failure_while_building_keeps_the_old_master(env, monkeypatch):
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(S, "_write_iodb", failing)
-    with env.S() as db, pytest.raises(RuntimeError):
+    with env.S() as db, pytest.raises(S.ProcessDbError, match="has been retained"):
         from utils.process_db.instruments import analyze_iodb
         S.rebuild(db, "P1", analyze_iodb(iodb(NEW), T), T, "x.xlsx", before[3], "P1", "engineer1")
     assert counts(env) == before

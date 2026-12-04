@@ -12,7 +12,7 @@ interface Item { id: string; tag: string; field: string; existing: string | numb
   flags: string[]; note: string; default: 'accept' | 'retain' }
 interface FileReport { file: string; valid: boolean; error: string; note: string; rows?: number; matched_tags?: number; filled_values?: number;
   unknown_columns?: { column: string; heading: string; filled_cells: number }[]; warnings?: string[] }
-interface Preview { batch_id: number; items: Item[]; files: FileReport[]; summary: Record<string, number>;
+interface Preview { batch_id: number; base_version: number; items: Item[]; files: FileReport[]; summary: Record<string, number>;
   unmatched: { tag: string; file: string; row: number; reason: string }[];
   discrepancies: { tag: string; field: string; master: string; uploaded: string; file: string; row: number }[] }
 interface Result { accepted_values: number; updated_instruments: number; unresolved_conflicts: number; retained: number }
@@ -48,6 +48,7 @@ export default function ConsolidatorTab({ project, status, onChanged, onViewMast
     try {
       const form = new FormData();
       files.forEach((f) => form.append('files', f));
+      form.append('database_id', status?.database?.id || '');
       const r = await api.post<Preview>(`/process-db/projects/${project}/consolidate/preview`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
       setPreview(r.data);
       setDecisions(Object.fromEntries(r.data.items.map((i) => [i.id, i.default === 'accept' ? 0 : 'retain'])));
@@ -60,11 +61,13 @@ export default function ConsolidatorTab({ project, status, onChanged, onViewMast
     try {
       const form = new FormData();
       form.append('decisions', JSON.stringify(decisions));
+      form.append('base_version', String(preview.base_version));
       const r = await api.post<Result>(`/process-db/projects/${project}/consolidate/${preview.batch_id}/apply`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
       setResult(r.data); setPreview(null); setFiles([]); onChanged();
     } catch (e: any) {
       setError(errorText(e, 'Nothing was consolidated.'));
       if (e?.response?.status === 409 || e?.response?.status === 404) clear();
+      onChanged();
     } finally { setBusy(false); }
   };
 
@@ -77,17 +80,12 @@ export default function ConsolidatorTab({ project, status, onChanged, onViewMast
     .filter((i) => value === 'retain' || i.options.length === 1).map((i) => [i.id, value === 'retain' ? 'retain' as const : 0])) }));
   const text = (v: string | number | null) => (v === null ? 'Blank' : String(v));
 
-  if (!project) return <Alert variant="warning" title="No project selected">Select a project to consolidate completed Process DB files.</Alert>;
-  if (!status?.initialised) return <Alert variant="warning" title="No Master Process DB yet">Initialise it from the project's IODB in the Master Process DB tab first.</Alert>;
+  if (!project || !status?.initialised) return null;          // the database panel above says what to do
 
   return (
     <div className="space-y-4">
       {error && <Alert variant="error" title="Consolidation" onClose={() => setError('')}>{error}</Alert>}
-      <Stats items={[['Current project', project], ['Master Process DB', `Initialised · version ${status.version}`], ['Physical instruments', status.instruments ?? '-'],
-        ['Instruments with process data', status.with_data ?? '-']]} />
-      <p className="text-xs" style={muted}>Current IODB: {status.iodb_filename}</p>
-
-      <Card title="Upload completed Process DB files">
+      <Card title="Upload Process Requisitions" description="Completed requisition workbooks update process values in the active Master Process DB. To restore a whole database, use Upload Existing Process DB above.">
         <label className="block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer" data-testid="drop-zone"
                style={{ borderColor: drag ? 'var(--em)' : 'var(--b2)' }}
                onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}

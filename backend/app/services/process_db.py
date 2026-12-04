@@ -6,7 +6,7 @@ Rules kept here:
   * every change is one database transaction, guarded by the master's version number: a preview made against an older version,
     another IODB or another template is refused and nothing is written;
   * values are never deleted by a synchronisation or by a blank cell; retired instruments keep theirs outside the current DB;
-  * only "start afresh" (rebuild), confirmed by typing the project ID, removes a project's master with all it holds.
+  * only a reset or a confirmed replacement ends a database, and it is archived first (services/process_db_lifecycle.py).
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from ..models.process_db import ProcessBatch, ProcessHistory, ProcessInstrument, ProcessMaster, ProcessValue
 
+from . import process_db_state as state
 from utils.process_db import consolidate as C
 from utils.process_db import workbook as W
 from utils.process_db.instruments import Analysis
@@ -78,14 +79,17 @@ def snapshot(db: Session, master: ProcessMaster) -> dict:
 def status(db: Session, project_id: str, t: Template) -> dict:
     m = get_master(db, project_id)
     if m is None:
-        return {"initialised": False, "project_id": project_id}
+        return {"initialised": False, "project_id": project_id, "token": state.token(db, project_id)}
     items = _instruments(db, m.id)
     values = _values(db, m.id)
     cover = {"complete": 0, "partial": 0, "pending": 0, "unmapped": 0}
-    with_data = flagged = 0
+    with_data = flagged = mapped = filled = 0
     for i in items:
         held = {f: json.loads(v.value_json) for f, v in values.get(i.id, {}).items()}
-        cover[C.coverage(t, i.profile_key, held)["status"]] += 1
+        c = C.coverage(t, i.profile_key, held)
+        cover[c["status"]] += 1
+        mapped += c["mapped"]
+        filled += c["filled"]
         with_data += bool(held)
         flagged += bool(i.review_flag)
     retired = db.query(ProcessInstrument).filter_by(master_id=m.id, current=False).count()
@@ -94,7 +98,8 @@ def status(db: Session, project_id: str, t: Template) -> dict:
             "iodb_sha256": m.iodb_sha256, "synced_at": m.synced_at.isoformat() + "Z", "synced_by": m.synced_by,
             "template": {"name": m.template_name, "version": m.template_version, "current": m.template_version == t.version},
             "instruments": len(items), "with_data": with_data, "coverage": cover, "flagged": flagged, "retired": retired,
-            "values_outside_schema": schema}
+            "values_outside_schema": schema, "token": m.version, "database": state.describe(db, m),
+            "completeness": {"mapped": mapped, "filled": filled, "percent": round(100 * filled / mapped) if mapped else None}}
 
 
 # ── IODB synchronisation ──────────────────────────────────────────────────────────────────────────────────────
@@ -127,7 +132,7 @@ def sync_preview(db: Session, project_id: str, a: Analysis, t: Template, filenam
     dropped_columns = sorted({f for per in values.values() for f in per} - set(t.headings))
     template_changed = bool(m) and m.template_version != t.version
     differs = bool(new or returning or revised or classified or removed or template_changed) or m is None
-    return {"initialisation": m is None, "base_version": m.version if m else 0, "iodb_sha256": a.sha256, "iodb_filename": filename,
+    return {"initialisation": m is None, "base_version": state.token(db, project_id), "iodb_sha256": a.sha256, "iodb_filename": filename,
             "same_iodb": bool(m) and m.iodb_sha256 == a.sha256, "differs": differs, "template_changed": template_changed,
             "removed_template_columns_with_data": dropped_columns,
             "counts": {"new": len(new), "returning": len(returning), "unchanged": unchanged, "revised": len(revised),
@@ -141,17 +146,25 @@ def sync_apply(db: Session, project_id: str, a: Analysis, t: Template, filename:
         raise ProcessDbError("The IODB holds no eligible physical instrument: the Master Process DB was not changed.")
     preview = sync_preview(db, project_id, a, t, filename)
     m = get_master(db, project_id)
-    if (m.version if m else 0) != base_version:
+    if state.token(db, project_id) != base_version:
         raise ProcessDbError("The Master Process DB changed since this preview. Review the changes again.", 409)
     if m and not preview["differs"] and m.iodb_sha256 == a.sha256:
         return {**preview, "applied": False, "message": "The Master Process DB is already up to date with this IODB."}
     try:
-        if m is None:
-            m = ProcessMaster(project_id=project_id, version=0, template_name=t.name, template_version=t.version, iodb_sha256=a.sha256)
+        new = m is None
+        if new:
+            m = ProcessMaster(project_id=project_id, version=base_version, template_name=t.name, template_version=t.version,
+                              iodb_sha256=a.sha256)
             db.add(m)
             db.flush()
         _claim(db, m, base_version)
         _write_iodb(db, m, a, t, filename, user, "iodb sync", base_version, preview["counts"])
+        if new:
+            state.activate(db, project_id, "iodb", filename, a.sha256, user)
+            state.audit(db, project_id, "process_db_initialised", user, version=base_version + 1, instruments=len(a.instruments),
+                        source=filename)
+        else:
+            state.touch(db, project_id, user)
         db.commit()
     except IntegrityError:                                                   # two people initialising the same project at once
         db.rollback()
@@ -194,41 +207,22 @@ def _write_iodb(db: Session, m: ProcessMaster, a: Analysis, t: Template, filenam
 
 def rebuild(db: Session, project_id: str, a: Analysis, t: Template, filename: str, base_version: int, confirm: str, user: str) -> dict:
     """
-    Start afresh: the project's master - instruments, process values, history and previews - is removed for good and a new one
-    is built from this IODB, all in one transaction. `confirm` is the project ID as typed by the user.
+    Start afresh: the project's database is archived and a new one is built from this IODB, all in one transaction.
+    `confirm` is the project ID as typed by the user.
     """
+    from . import process_db_lifecycle as lifecycle
+
     if (confirm or "").strip() != project_id:
         raise ProcessDbError(f"Type the project ID '{project_id}' to confirm. Nothing was removed.")
     if not a.instruments:
         raise ProcessDbError("The IODB holds no eligible physical instrument: nothing was removed.")
-    old = require_master(db, project_id)
-    if old.version != base_version:
+    if require_master(db, project_id).version != base_version:
         raise ProcessDbError("The Master Process DB changed since this screen was loaded. Check it again: nothing was removed.", 409)
-    try:
-        _claim(db, old, base_version)                                        # a concurrent change stops the removal
-        ids = db.query(ProcessInstrument.id).filter(ProcessInstrument.master_id == old.id)
-        removed = {"values": db.query(ProcessValue).filter(ProcessValue.instrument_id.in_(ids)).delete(synchronize_session=False),
-                   "history": db.query(ProcessHistory).filter_by(master_id=old.id).delete(synchronize_session=False),
-                   "instruments": db.query(ProcessInstrument).filter_by(master_id=old.id).delete(synchronize_session=False)}
-        db.query(ProcessBatch).filter_by(master_id=old.id).delete(synchronize_session=False)
-        db.query(ProcessMaster).filter_by(id=old.id).delete(synchronize_session=False)
-        db.expunge(old)
-        # the version keeps growing, so open screens see the change and reload
-        m = ProcessMaster(project_id=project_id, version=base_version + 1, template_name=t.name, template_version=t.version,
-                          iodb_sha256=a.sha256)
-        db.add(m)
-        db.flush()
-        _write_iodb(db, m, a, t, filename, user, "start afresh", base_version, {"removed": removed, "total": len(a.instruments)})
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise ProcessDbError("Someone else changed the Master Process DB meanwhile. Nothing was removed: check it again.", 409)
-    except Exception:
-        db.rollback()
-        raise
-    return {"removed": removed, "instruments": len(a.instruments), "version": get_master(db, project_id).version,
-            "message": f"The Master Process DB was built afresh from {filename}: {len(a.instruments)} instruments. Removed "
-                       f"{removed['instruments']} instruments, {removed['values']} process values and {removed['history']} history entries."}
+    done = lifecycle.create_from_iodb(db, project_id, a, t, filename, base_version, True, user, kind="start afresh")
+    removed = done["removed"]
+    return {"removed": removed, "instruments": done["instruments"], "version": done["version"],
+            "message": f"The Master Process DB was built afresh from {filename}: {done['instruments']} instruments. The earlier "
+                       f"database ({removed['instruments']} instruments, {removed['values']} process values) was archived."}
 
 
 def _claim(db: Session, master: ProcessMaster, base_version: int) -> None:
@@ -340,6 +334,9 @@ def apply_batch(db: Session, project_id: str, batch_id: int, decisions: dict, t:
         result = {"accepted_values": accepted, "updated_instruments": len(updated), "unresolved_conflicts": unresolved,
                   "retained": sum(1 for _, o in chosen if o is None)}
         batch.status, batch.applied_at, batch.result_json = "applied", now, _j(result)
+        if accepted:
+            state.touch(db, project_id, user)
+        state.audit(db, project_id, "process_db_consolidated", user, batch=batch.id, **result)
         db.commit()
     except Exception:
         db.rollback()
@@ -412,6 +409,7 @@ def convert_density_unit(db: Session, user: str, apply: bool = True) -> dict:
                                       source_file=row.source_file, source_sheet=row.source_sheet, source_row=row.source_row,
                                       source_revision=row.source_revision, uploaded_at=None, by=user, at=now))
                 row.field, row.value_json, row.updated_by, row.updated_at = NEW_DENSITY, _j(new), user, now
+            state.touch(db, m.project_id, user)
         db.commit()
     except Exception:
         db.rollback()

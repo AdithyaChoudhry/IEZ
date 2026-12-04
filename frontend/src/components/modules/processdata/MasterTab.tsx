@@ -1,13 +1,12 @@
 /** Master Process DB: synchronisation, coverage, a paged view (columns of the filtered instruments only), download and history. */
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Download } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import api from '@/services/api';
 import Card from '../../ui/Card';
 import Button from '../../ui/Button';
 import Alert from '../../ui/Alert';
 import SyncPanel from './SyncPanel';
-import StartAfresh from './StartAfresh';
-import { Stats, downloadFile, errorText, inputClass, inputStyle, muted, strong, type MasterStatus } from './shared';
+import { Stats, errorText, inputClass, inputStyle, muted, strong, type MasterStatus } from './shared';
 
 interface Row { s_no: number; tag: string; standard: Record<string, string>; type: string; flag: string | null; values: Record<string, string | number>;
   applicable: string[]; sources: Record<string, string>; coverage: { status: string; mapped: number; filled: number; placeholders: number; missing: string[] } }
@@ -25,7 +24,6 @@ export default function MasterTab({ file, project, status, onChanged }: {
   const [history, setHistory] = useState<Entry[] | null>(null);
   const [historyTag, setHistoryTag] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => { setView(null); setHistory(null); setQ({ search: '', name: '', measuring: '', profile: '', coverage: '', page: 1 }); }, [project]);
   useEffect(() => { setHistory(null); }, [status?.version]);
@@ -37,12 +35,6 @@ export default function MasterTab({ file, project, status, onChanged }: {
   }, [project, status?.initialised, status?.version, q]);
   useEffect(() => { const timer = window.setTimeout(load, 250); return () => window.clearTimeout(timer); }, [load]);
 
-  const download = async () => {
-    setBusy(true); setError('');
-    try { await downloadFile('get', `/process-db/projects/${project}/master/download`); }
-    catch (e: any) { setError(errorText(e, 'Download failed.')); }
-    finally { setBusy(false); }
-  };
   const loadHistory = (tag = historyTag) => api.get(`/process-db/projects/${project}/history`, { params: { tag } })
     .then((r) => setHistory(r.data.entries)).catch((e) => setError(errorText(e, 'The history could not be read.')));
   const reviewed = async (tag: string) => {
@@ -59,26 +51,24 @@ export default function MasterTab({ file, project, status, onChanged }: {
   );
   const columns = view?.columns.slice(0, MAX_COLUMNS) || [];
 
-  if (!project) return <Alert variant="warning" title="No project selected">Select a project to open its Master Process DB.</Alert>;
+  if (!project) return null;
   const c = status?.coverage;
 
   return (
     <div className="space-y-4">
       {error && <Alert variant="error" onClose={() => setError('')}>{error}</Alert>}
       {status?.initialised && c && (
-        <Card title="Master Process DB" description={`Version ${status.version} · IODB ${status.iodb_filename} · synchronised by ${status.synced_by}`}>
+        <Card title="Master Process DB" description={`Version ${status.version}${status.iodb_filename ? ` · IODB ${status.iodb_filename} · synchronised by ${status.synced_by}` : ''}`}>
           <Stats items={[['Total physical instruments', status.instruments], ['Instruments with process data', status.with_data],
             ['All mapped fields filled', c.complete], ['Partly filled', c.partial], ['Pending', c.pending], ['No mapping profile', c.unmapped],
             ['Retired (kept separately)', status.retired], ['Flagged for review', status.flagged]]} />
           <p className="text-xs mt-2" style={muted}>Coverage counts the columns mapped to each instrument's profile (REMARKS excluded). The mapping does not say which are mandatory, so this is not confirmed engineering completeness.</p>
           {!status.template?.current && <p className="text-sm text-amber-600 mt-2">The Process DB template changed since the last synchronisation: synchronise the IODB again.</p>}
           {!!status.values_outside_schema?.length && <p className="text-sm text-amber-600 mt-2">Data kept for columns the template no longer has: {status.values_outside_schema.join(', ')}</p>}
-          <Button className="mt-3" onClick={download} loading={busy}><Download className="w-4 h-4" />Download Master Process DB</Button>
         </Card>
       )}
 
-      <SyncPanel file={file} project={project} status={status} onSynced={onChanged} />
-      <StartAfresh file={file} project={project} status={status} onDone={onChanged} />
+      {status?.initialised && <SyncPanel file={file} project={project} status={status} onSynced={onChanged} />}
 
       {view && (
         <Card title={`Instruments (${view.total})`}>

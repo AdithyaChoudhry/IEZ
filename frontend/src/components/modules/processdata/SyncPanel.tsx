@@ -42,7 +42,7 @@ export default function SyncPanel({ file, project, status, onSynced }: {
 
   return (
     <Card title={status?.initialised ? 'Synchronise with a revised IODB' : 'Initialise the Master Process DB'}
-          description="The IODB is the only source of columns A–N. Synchronising keeps the collected process data.">
+          description="The IODB is the only source of columns A–N. Synchronising keeps the collected process data; for an empty database use Create New Process DB above.">
       <div className="space-y-3">
         {error && <Alert variant="error" onClose={() => setError('')}>{error}</Alert>}
         {done && <p className="text-sm text-green-600"><CheckCircle2 className="inline w-4 h-4 mr-1" />{done}</p>}

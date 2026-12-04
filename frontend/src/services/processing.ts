@@ -41,7 +41,7 @@ const WORK: RegExp[] = [
   /^\/projects\/[^/]+\/(coversheet\/mdl\/records|documents\/generate-connected|documents\/[^/]+\/regenerate)$/,
   /^\/deliverables\/[^/]+\/pdf$/,
   /^\/process-db\/(analyze|requisition)$/,
-  /^\/process-db\/projects\/[^/]+\/(sync(\/preview)?|consolidate\/preview|consolidate\/[^/]+\/apply)$/,
+  /^\/process-db\/projects\/[^/]+\/(sync(\/preview)?|consolidate\/preview|consolidate\/[^/]+\/apply|(create|restore)(\/preview)?|reset)$/,
   /^\/cable-schedule\/(columns|preview|generate|scope|header-metadata|extra\/(preview|availability))$/,
   /^\/cable-schedule\/(jb|complete)\/(analyze|validate|generate)$/,
   /^\/cable-schedule\/gland\/(detect|analyze|generated\/(detect|analyze)|advise|reference\/check|iodb\/start)$/,

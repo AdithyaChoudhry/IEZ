@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Optional
+from .iodb_headers import R4_EQUIPMENT
 from .list_defaults import norm_key, match_columns
 from .process_data_library import INSTRUMENT_TYPES
 from .process_data_profiles import resolve_fields
@@ -145,10 +146,8 @@ def match_tags(df, type_key: str) -> tuple[list[dict], list[str]]:
     # LINE isn't in MATCH_FIELDS (it's an identification field, not a match field) -
     # resolve its actual header once, up front.
     line_col = None
-    for c in columns:
-        if norm_key(c) == norm_key("LINE"):
-            line_col = c
-            break
+    for name in ("LINE", R4_EQUIPMENT):
+        line_col = line_col or next((c for c in columns if norm_key(c) == norm_key(name)), None)
 
     def _id_col(row, name):
         for c in columns:
@@ -294,7 +293,7 @@ class _Iodb:
         self.sub_cols = subtype_columns(self.columns)
         by_norm = {norm_key(c): c for c in df.columns}
         get = lambda n: by_norm.get(norm_key(n))                                       # noqa: E731
-        line_col, tag_col, type_col = get("LINE"), res.get("TAG NO"), res.get("INSTRUMENT TYPE NAME")
+        line_col, tag_col, type_col = get("LINE") or get(R4_EQUIPMENT), res.get("TAG NO"), res.get("INSTRUMENT TYPE NAME")
         id_cols = {k: get(v) for k, v in (("tag_no", "TAG NO"), ("equipment_description", "EQUIPMENT DESCRIPTION"), ("pid_no", "P&ID NO."),
                                           ("service", "SERVICE"), ("equipment_no", "EQUIPMENT NO"))}
         match_cols = [res.get(f) for f in ("INSTRUMENT TYPE NAME", "INSTRUMENT MEASURING TYPE", "SIGNAL DESCRIPTION", "SERVICE")]

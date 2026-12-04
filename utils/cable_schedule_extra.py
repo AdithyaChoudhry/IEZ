@@ -33,6 +33,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .cable_summary import _norm_col, parse_length, resolve_cable_fields
 from .fast_style import apply as fast_style, merge_block
+from .iodb_headers import R4_EQUIPMENT, isnis_column
 
 REFERENCE_PATH = Path(__file__).resolve().parent.parent / "backend" / "app" / "templates" / "cable_schedule" / "cable_schedule_reference.xlsx"
 
@@ -80,7 +81,7 @@ class ExtraSheetError(Exception):
 ALIASES: dict[str, list[str]] = {
     "tag_no": ["TAG NO", "TAG NUMBER", "TAG", "INSTRUMENT TAG", "TAG_NUMBER NEW", "TAG NUMBER NEW"],
     "loop_number": ["LOOP NUMBER", "LOOP NO", "LOOP NAME", "LOOP"],
-    "equipment_description": ["EQUIPMENT DESCRIPTION", "EQUIPMENT DESC", "EQUIP NAME"],
+    "equipment_description": ["EQUIPMENT DESCRIPTION", "EQUIPMENT DESC", "EQUIP NAME", R4_EQUIPMENT],
     "signal_description": ["SIGNAL DESCRIPTION", "SERVICE DESCRIPTION", "SIGNAL DESC"],
     "instrument_type": ["INSTRUMENT TYPE NAME", "INSTRUMENT TYPE", "INSTRUMENT TYPE DESC"],
     "io_type": ["SIGNAL I O TYPE", "SIGNAL IO TYPE", "IO TYPE NAME", "IO TYPE", "I O TYPE"],
@@ -186,7 +187,7 @@ def resolve_columns(columns) -> dict[str, Optional[str]]:
     # a terminal pair is written as two columns "JB TERMINAL +" / "JB TERMINAL -": '+' and '-' are stripped by
     # _norm_col, so look at the raw header too
     for c in columns:
-        raw = str(c).upper().replace(" ", "")
+        raw = str(c).upper().replace(" ", "").replace("(", "").replace(")", "")    # "JB TERMINAL (+)"
         if raw.startswith("JBTERMINAL") and raw.endswith("+") and not out.get("jb_terminal_positive"):
             out["jb_terminal_positive"] = c
         if raw.startswith("JBTERMINAL") and raw.endswith("-") and not out.get("jb_terminal_negative"):
@@ -197,6 +198,7 @@ def resolve_columns(columns) -> dict[str, Optional[str]]:
 def normalize(df) -> tuple[list[Rec], dict[str, Optional[str]]]:
     """DataFrame (as read by the existing IODB reader) -> normalised records. The frame is not modified."""
     cols = resolve_columns(list(df.columns))
+    cols["is_nis"] = cols.get("is_nis") or isnis_column(df)      # Format R4: AREA CLASSIFICATION
     if not cols.get("tag_no") and not cols.get("io_type"):
         raise ExtraSheetError("The IODB has no TAG NO / SIGNAL I/O TYPE columns, so the MCC / VFD / MOV / LCP "
                               "sheets cannot be built from it.")

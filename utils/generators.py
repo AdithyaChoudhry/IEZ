@@ -21,6 +21,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 
 from utils.file_handler import workbook_to_bytes, dataframe_to_bytes, revised_tag_column
 from utils.fast_style import apply as fast_style
+from utils.iodb_headers import is_r4, key as header_key
 
 # Shared cell style applied to all output cells in list generators
 _LIST_ALIGNMENT = Alignment(horizontal='center', vertical='center', wrap_text=True)
@@ -687,6 +688,7 @@ def generate_cable_schedule(
         #   2. Exact normalised name match
         #   3. Fuzzy substring match (both directions)
         iodb_norm: dict[str, str] = {str(c).strip().lower(): str(c) for c in df.columns}
+        r4 = is_r4(df.columns)
         col_match: dict[str, int] = {}  # iodb_col_original → template_col_idx
         for iodb_n, iodb_orig in iodb_norm.items():
             # 1) Explicit alias
@@ -698,6 +700,14 @@ def generate_cable_schedule(
             if iodb_n in rev_hdr:
                 col_match[iodb_orig] = rev_hdr[iodb_n]
                 continue
+            if re.match(r"prev(ious)?\b", iodb_n):      # PREV TAG / PREV JUNCTION BOX never fill a current column
+                continue
+            # Format R4 differs from the template only in spacing / punctuation ("MAIN CABLE LENGTH (MTRS)")
+            if r4:
+                same = next((c for t, c in rev_hdr.items() if header_key(t) == header_key(iodb_n)), None)
+                if same is not None:
+                    col_match[iodb_orig] = same
+                    continue
             # 3) Fuzzy: require the match string to be at least 4 chars and use
             #    word-boundary logic — the shorter token must be a complete word
             #    fragment to prevent "tag" matching "tag number" when "tag no" is
@@ -1676,7 +1686,7 @@ def _val_find_col(df: pd.DataFrame, *keywords: str) -> str | None:
             return cols_map[kw]
     for kw in kws:                            # substring fallback
         for cu, co in cols_map.items():
-            if kw in cu:
+            if kw in cu and not re.match(r"PREV(IOUS)?\b", cu):   # PREV TAG / PREV JUNCTION BOX are history
                 return co
     return None
 
@@ -1769,21 +1779,23 @@ def generate_iodb_validation(
         tag_col    = (revised_tag_column(df.columns)
                       or _val_find_col(df, "TAG NO", "TAG NUMBER", "TAG_NO", "TAG_NUMBER", "TAG"))
         area_col   = _val_find_col(df, "AREA CLASSIFICATION")
+        r4         = is_r4(col_names)
         isnis_col  = _val_find_col(df, "IS/NIS TYPE", "IS/NIS", "IS NIS", "IS_NIS", "ISNIS")
         scope_col  = _val_find_col(df, "SCOPE OF SUPPLY", "SUPPLY SCOPE", "SCOPE")
         vendor_col = _val_find_col(df, "VENDOR PACKAGE", "VENDOR PKG", "VENDOR PACKAGE NAME")
         itype_col  = _val_find_col(df, "INSTRUMENT TYPE", "INST TYPE")
-        iname_col  = _val_find_col(df, "INSTRUMENT NAME", "INSTR NAME", "INST NAME")
+        iname_col  = _val_find_col(df, "INSTRUMENT NAME", "INSTRUMENT TYPE NAME", "INSTR NAME", "INST NAME")
         power_col  = _val_find_col(df, "POWER SUPPLY")
-        wire_col   = _val_find_col(df, "2 WIRE/4 WIRE", "2WIRE/4WIRE", "2WIRE 4WIRE", "WIRE TYPE")
+        wire_col   = (next((c for c in col_names if header_key(c) == "2WIRE4WIRE"), None)
+                      or _val_find_col(df, "WIRE TYPE"))
         signal_col = _val_find_col(df, "SIGNAL I/O TYPE", "SIGNAL TYPE", "I/O TYPE", "IO TYPE", "SIGNAL IO TYPE")
         subsys_col = _val_find_col(df, "SUB SYSTEM", "SUBSYSTEM", "SUB-SYSTEM")
-        jb_col     = _val_find_col(df, "JUNCTION BOX", "JB", "J/B")
+        jb_col     = _val_find_col(df, "JUNCTION BOX TAG NO.", "JUNCTION BOX TAG NO", "JUNCTION BOX", "JB", "J/B")
         calr_col   = _val_find_col(df, "CALIBRATION RANGE", "CAL RANGE", "CALIB RANGE")
         instr_col  = _val_find_col(df, "INST RANGE", "INSTRUMENT RANGE", "INSTR RANGE")
         calu_col   = _val_find_col(df, "CALIBRATION UNIT", "CAL UNIT", "CALIB UNIT")
         instu_col  = _val_find_col(df, "INST RANGE UNIT", "INST UNIT", "INSTRUMENT UNIT", "INST RANGE UNITS")
-        fail_col   = _val_find_col(df, "FAIL ACTION", "FAIL SAFE", "FAILURE ACTION")
+        fail_col   = _val_find_col(df, "FAIL ACTION", "FAIL SAFE", "FAILURE ACTION", "FO/FC")
         # Alarm / setpoint columns for Rule 10 — exact match only to avoid
         # substring collisions.  User's IODB names are the first candidates;
         # generic short-names are kept as fallbacks.
@@ -1791,6 +1803,7 @@ def generate_iodb_validation(
             "SET POINT ALARM LOW LOW", "SET POINT FOR ALARM LOW LOW",
             "SETPOINT ALARM LOW LOW", "LOW LOW ALARM", "LOW LOW", "LOLO", "LL")
         l_col  = _val_find_col_exact(df,
+            "SET POINT FOR ALARM LOW", "SET POINT ALARM LOW",
             "SET POINT ALARM", "SET POINT FOR ALARM",
             "SETPOINT ALARM", "LOW ALARM", "LOW", "LO")
         h_col  = _val_find_col_exact(df,
@@ -1805,7 +1818,7 @@ def generate_iodb_validation(
         if h_col and h_col == hh_col:
             h_col = None
 
-        SKIP_EMPTY = {"STATUS", "REMARKS"}
+        SKIP_EMPTY = {"STATUS", "REMARKS", "PREV TAG", "PREV JUNCTION BOX"}
 
         # ── Error builder ─────────────────────────────────────────────────────
         def _err(i: int, col: str, msg: str, rule: int, rule_id: str | None = None) -> dict:
@@ -1874,6 +1887,14 @@ def generate_iodb_validation(
                     errors.append(_err(i, isnis_col,
                         f"Instrument under Safe area should be {profile.param(2, 'safe_type')} type only", 2))
 
+        elif area_col and r4 and not isnis_col:
+            # Format R4: AREA CLASSIFICATION itself states IS / NIS
+            types = [profile.param(2, "hazardous_type"), profile.param(2, "safe_type")]
+            valid = {t.upper() for t in types} | {"", "-", "NA", "N/A", "TBA"}
+            for i in range(len(df)):
+                if _val_norm(_cell(i, area_col)) not in valid:
+                    errors.append(_err(i, area_col, f"Area classification should be {' or '.join(types)}", 2))
+
         # ══════════════════════════════════════════════════════════════════════
         # RULE 3 — SCOPE OF SUPPLY vs VENDOR PACKAGE
         # ══════════════════════════════════════════════════════════════════════
@@ -1920,11 +1941,15 @@ def generate_iodb_validation(
         # RULE 5 — POWER SUPPLY vs 2 WIRE / 4 WIRE
         # ══════════════════════════════════════════════════════════════════════
         if power_col and wire_col:
+            squash = lambda v: re.sub(r"\s+", "", v).upper()          # "24 V DC" is "24V DC"
+            loop_power = {squash(x) for x in profile.param(5, "loop_power")} | {"TBA", "NA", "N/A"}
+            external = {squash(x) for x in profile.param(5, "external_wire")}
+            if external == {"4WIRE-EXTPOWER"}:                       # the default also accepts the plain "4 WIRE" / "4W"
+                external |= {"4WIRE", "4W"}
             for i in range(len(df)):
-                power = _val_norm(_cell(i, power_col))
-                wire  = _val_norm(_cell(i, wire_col))
-                if (power and power not in {x.upper() for x in profile.param(5, "loop_power")}
-                        and wire not in {x.upper() for x in profile.param(5, "external_wire")}):
+                power = squash(_val_norm(_cell(i, power_col)))
+                wire  = squash(_val_norm(_cell(i, wire_col)))
+                if power and power not in loop_power and wire != "TBA" and wire not in external:
                     errors.append(_err(i, wire_col,
                         "2 wire instrument is Loop powered and 24 V DC and "
                         "4 wire is External powered", 5))
@@ -1949,6 +1974,8 @@ def generate_iodb_validation(
                 if subsys not in direct:
                     continue
                 allowed = routes.get(signal)
+                if r4 and jb in ("NA", "N/A"):      # Format R4: wired directly to the panel
+                    continue
                 if allowed and not matches_pattern(jb, allowed):
                     errors.append(_err(i, jb_col, jb_msg, 6))
 
@@ -1980,13 +2007,18 @@ def generate_iodb_validation(
         # RULE 9 — FAIL ACTION must be FO, FC, or LAST POS
         # ══════════════════════════════════════════════════════════════════════
         if fail_col:
-            _valid_fa = {x.upper() for x in profile.param(9, "allowed")}
+            _allowed_fa = list(profile.param(9, "allowed"))
+            if header_key(fail_col) == "FOFC" and _allowed_fa == profile_default_fail:
+                _allowed_fa = ["FO", "FC", "N/A", "NA", "-", "TBA", "FAIL OPEN", "FAIL CLOSE"]    # FO/FC has no LAST POS
+            _valid_fa = {x.upper() for x in _allowed_fa}
             for i in range(len(df)):
                 fa = _val_norm(_cell(i, fail_col))
                 if fa and fa not in _valid_fa:
                     errors.append(_err(i, fail_col,
                         f"Fail action '{fa}' is invalid — allowed: "
-                        + ("FO (Fail Open), FC (Fail Close), LAST POS" if profile.param(9, "allowed") ==
+                        + ("FO (Fail Open), FC (Fail Close), N/A" if header_key(fail_col) == "FOFC" and
+                           list(profile.param(9, "allowed")) == profile_default_fail else
+                           "FO (Fail Open), FC (Fail Close), LAST POS" if profile.param(9, "allowed") ==
                            profile_default_fail else ", ".join(profile.param(9, "allowed"))), 9))
 
         # ══════════════════════════════════════════════════════════════════════
@@ -2072,6 +2104,7 @@ def generate_iodb_validation(
                 "2 WIRE/4 WIRE", "SCOPE OF SUPPLY", "VENDOR PACKAGE",
                 "AREA CLASSIFICATION", "P&ID NO", "LOOP NO", "LOOP NUMBER",
                 "STATUS", "REMARKS", "SUB SYSTEM", "SUBSYSTEM",
+                "FO/FC", "PREV TAG", "PREV JUNCTION BOX", "JUNCTION BOX TAG NO.",
             }
             for col in col_names:
                 if col.strip().upper() in _SKIP_SPELL:

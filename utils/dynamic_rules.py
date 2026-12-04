@@ -66,7 +66,7 @@ RULES_FILE = Path(__file__).parent.parent / "dynamic_rules.json"
 # ── Predefined rule metadata (read-only display) ─────────────────────────────
 PREDEFINED_RULES_META: list[dict] = [
     {"rule": 1,   "name": "Empty Cell Validation",               "description": "All cells must be filled — STATUS and REMARKS columns are excluded."},
-    {"rule": 2,   "name": "Area Classification vs IS/NIS Type",  "description": "Hazardous area → IS type; Safe area → NIS type."},
+    {"rule": 2,   "name": "Area Classification vs IS/NIS Type",  "description": "Hazardous area → IS type; Safe area → NIS type. Format R4: AREA CLASSIFICATION is IS or NIS."},
     {"rule": 3,   "name": "Scope of Supply vs Vendor Package",   "description": "Non-WABAG scope must name the Vendor Package."},
     {"rule": 4,   "name": "TAG keyword → Instrument Name",       "description": "TAG NO keyword must match Instrument Name by substring."},
     {"rule": "4B","name": "TAG NO Capitalisation",               "description": "TAG NO must be fully uppercase."},
@@ -74,7 +74,7 @@ PREDEFINED_RULES_META: list[dict] = [
     {"rule": 6,   "name": "Signal Type vs Junction Box",         "description": "Applicable I/O signals: AI → AJB; DI/DO → DJB. Records with IO TYPE '-' are exempt."},
     {"rule": 7,   "name": "Calibration vs Instrument Range",     "description": "Calibration max must not exceed Instrument range max."},
     {"rule": 8,   "name": "Unit Consistency",                    "description": "Calibration unit must match Instrument range unit."},
-    {"rule": 9,   "name": "Fail Action Validation",              "description": "Must be FO, FC, or LAST POS."},
+    {"rule": 9,   "name": "Fail Action Validation",              "description": "FAIL ACTION: FO, FC or LAST POS. FO/FC: FO, FC or N/A."},
     {"rule": 10,  "name": "Alarm Setpoint Order",                "description": "LL < L < H < HH."},
     {"rule": 11,  "name": "S.NO Ascending Order",                "description": "S.NO must be strictly ascending."},
     {"rule": 12,  "name": "Spelling Check",                      "description": "Free-text columns checked for misspellings."},

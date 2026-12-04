@@ -10,7 +10,7 @@ PLACEHOLDERS = {"", "-", "--", "NA", "N/A", "NIL", "NONE", "TBA", "NAN", "NULL"}
 
 def norm_header(value: Any) -> str:
     """Header comparison key: upper case, any punctuation/line break -> single space."""
-    text = str(value).upper().replace("+", " PLUS ")
+    text = str(value).upper().replace("+", " PLUS ").replace("(-)", " MINUS ")
     text = re.sub(r"(?<=\s)-(?=\s|$)", " MINUS ", text)
     return re.sub(r"[^A-Z0-9]+", " ", text).strip()
 

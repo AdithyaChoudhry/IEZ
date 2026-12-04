@@ -115,7 +115,7 @@ def _split_label(text: str) -> tuple[str, Optional[str]]:
 # IODB range / set point columns and the IODB column that states their unit
 _IODB_UNIT_COLUMNS = {
     "calibration range": ("calibration unit",), "inst range": ("inst range unit",), "instrument range": ("instrument range unit", "inst range unit"),
-    "process range": ("process unit of measurement",), "set point for alarm low low": ("alarm uom",), "set point for alarm low": ("alarm uom",),
+    "process range": ("process unit of measurement", "process range unit"), "set point for alarm low low": ("alarm uom",), "set point for alarm low": ("alarm uom",),
     "set point for alarm high": ("alarm uom",), "set point for alarm high high": ("alarm uom",),
 }
 

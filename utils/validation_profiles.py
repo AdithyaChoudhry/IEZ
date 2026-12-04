@@ -48,7 +48,8 @@ TAG_NAMES = {   # TAG NO keyword -> expected INSTRUMENT NAME
 RULES: list[dict] = [
     _rule("1", "Empty Cell Validation", "Data Completeness", "All cells must be filled; STATUS and REMARKS are excluded.",
           note="Runs only when 'Validate empty cells' is ticked."),
-    _rule("2", "Area Classification vs IS/NIS Type", "Electrical Information", "Hazardous area requires IS; safe area requires NIS.",
+    _rule("2", "Area Classification vs IS/NIS Type", "Electrical Information", "Hazardous area requires IS; safe area requires NIS. Where the IODB has no IS/NIS column (Format R4), "
+          "AREA CLASSIFICATION must be IS or NIS.",
           [_p("hazardous_area", "Hazardous area value", "text", "HAZARDOUS"), _p("hazardous_type", "Type required in it", "text", "IS"),
            _p("safe_area", "Safe area value", "text", "SAFE AREA"), _p("safe_type", "Type required in it", "text", "NIS")]),
     _rule("3", "Scope of Supply vs Vendor Package", "Document Information", "Scope other than the own scope must name the Vendor Package.",

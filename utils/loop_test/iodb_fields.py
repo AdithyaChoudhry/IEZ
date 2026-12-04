@@ -42,7 +42,7 @@ IODB_FIELDS: dict[str, tuple[list[str], bool]] = {
     "FIELD_POWER_LOAD": (["FIELD POWER LOAD"], False),
     "ZENER_BARRIER": (["ZENER BARRIER"], False),
     "REDUNDANT_IO": (["REDUNDANT I O", "REDUNDANT IO"], False),
-    "FAIL_ACTION": (["FAIL ACTION"], False),
+    "FAIL_ACTION": (["FAIL ACTION", "FO FC"], False),
     "WIRE_TYPE": (["2 WIRE 4 WIRE"], False),
     "REMARKS": (["REMARKS"], False),
 }
@@ -85,11 +85,13 @@ def resolve_iodb_fields(columns) -> dict[str, Optional[str]]:
 def parse_iodb(file_bytes: bytes, file_name: str = "IODB.xlsx") -> IodbData:
     """Raises ValueError (user-facing message) when the file cannot be used."""
     from utils.file_handler import read_iodb
+    from utils.iodb_headers import isnis_column
 
     df, err = read_iodb(io.BytesIO(file_bytes))
     if err or df is None:
         raise ValueError(f"The IODB could not be read: {err}")
     resolved_all = resolve_iodb_fields(df.columns)
+    resolved_all["IS_NIS"] = resolved_all["IS_NIS"] or isnis_column(df)      # Format R4: AREA CLASSIFICATION
     if not resolved_all["TAG_NO"]:
         raise ValueError("The IODB has no TAG NO column, so loops cannot be matched.")
     data = IodbData(file_name=file_name,

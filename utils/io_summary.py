@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from utils.iodb_headers import isnis_column
+
 from utils.io_list_print import page_setup
 from utils.workbook_assembly import IO_SUMMARY_SHEET, drop_sheet
 
@@ -65,7 +67,7 @@ def build_io_summary(df: pd.DataFrame) -> IOSummaryResult:
                       f"Looked for: {', '.join(_TYPE_HEADERS)}.")
         return res
     res.type_column = str(type_col)
-    isnis_col = _find(df, _ISNIS_HEADERS)
+    isnis_col = _find(df, _ISNIS_HEADERS) or isnis_column(df)
     res.has_isnis = isnis_col is not None
     res.isnis_column = str(isnis_col) if isnis_col is not None else None
     types = df[type_col].map(_clean)

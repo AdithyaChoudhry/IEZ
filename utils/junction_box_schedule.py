@@ -181,6 +181,7 @@ def read_iodb_info(iodb_bytes: Optional[bytes]) -> dict:
         return {}
     try:
         from .file_handler import read_iodb
+        from .iodb_headers import area_class_column, isnis_column
         df, err = read_iodb(io.BytesIO(iodb_bytes))
         if err or df is None:
             return {}
@@ -197,7 +198,7 @@ def read_iodb_info(iodb_bytes: Optional[bytes]) -> dict:
     jbc = col("JUNCTION BOX TAG NO.", "JUNCTION BOX TAG NO", "JB TAG NO", "JB TAG")
     if jbc is None:
         return {}
-    fields = {"isnis": col("IS/NIS TYPE", "IS/NIS"), "area_class": col("AREA CLASSIFICATION"),
+    fields = {"isnis": isnis_column(df), "area_class": area_class_column(df),
               "location": col("LOCATION"), "area": col("AREA")}
     out: dict = {}
     for _, row in df.iterrows():

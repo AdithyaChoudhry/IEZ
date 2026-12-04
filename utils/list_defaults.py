@@ -18,6 +18,8 @@ from typing import Any
 
 from .cable_scope import category as status_category, key as status_key
 
+from utils.iodb_headers import is_r4
+
 # A filter option that stands for empty cells (so blanks can be included/excluded explicitly).
 BLANK_TOKEN = "(blank)"
 
@@ -43,6 +45,11 @@ DEFAULT_COLUMNS: dict[str, list[str]] = {
         "REDUNDANT I O", "CONTACT DETAILS", "REMARKS",
     ],
 }
+
+# Format R4 headings: the default column that replaces an earlier one, and the earlier columns R4 no longer has.
+R4_REPLACEMENTS = {"EQUIPMENT DESCRIPTION": "LINE NUMBER / EQUIPMENT DESCRIPTION",
+                   "PROCESS UNIT OF MEASUREMENT": "PROCESS RANGE UNIT", "REDUNDANT I O": "REDUNDANT I/O"}
+R4_REMOVED = ("LINE", "LINE MOC", "EQUIPMENT NO", "VENDOR PACKAGE", "IS/NIS TYPE", "CONTACT DETAILS")
 
 # mode "include_only": exactly these values are selected (everything else is deselected).
 # mode "exclude":      every value is selected EXCEPT these (blank cells stay included).
@@ -120,7 +127,12 @@ def build_list_defaults(list_type: str, df) -> dict[str, Any]:
     if list_type not in LIST_TYPES:
         raise ValueError(f"Unknown list type '{list_type}'")
     columns = [str(c) for c in df.columns]
-    matched, missing, warnings = match_columns(DEFAULT_COLUMNS[list_type], columns)
+    wanted = DEFAULT_COLUMNS[list_type]
+    if is_r4(columns):
+        have = {norm_key(c) for c in columns}
+        wanted = [R4_REPLACEMENTS.get(n, n) if norm_key(n) not in have else n
+                  for n in wanted if n not in R4_REMOVED or norm_key(n) in have]
+    matched, missing, warnings = match_columns(wanted, columns)
     warnings = [f"Default column not found in uploaded IODB: {name}" for name in missing] + warnings
 
     filters: dict[str, list[str]] = {}

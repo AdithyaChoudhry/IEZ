@@ -12,6 +12,7 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Alert from '../ui/Alert';
 import MultiSelect from '../ui/MultiSelect';
+import ColumnOrder, { keepOrder } from '../ui/ColumnOrder';
 import FileUploadCard from '../ui/FileUploadCard';
 import SharedIodbCard from '../ui/SharedIodb';
 import ListDefaultsNotice, { filterValueOf, type ListDefaults } from '../ui/ListDefaultsNotice';
@@ -149,7 +150,7 @@ export default function InstrumentListGenerator() {
 
   const previewColumns = useMemo(() => {
     if (!analysis) return [];
-    return analysis.columns.filter((c) => selectedColumns.includes(c));
+    return selectedColumns.filter((c) => analysis.columns.includes(c));      // same order as the generated file
   }, [analysis, selectedColumns]);
 
   return (
@@ -206,10 +207,12 @@ export default function InstrumentListGenerator() {
             <MultiSelect
               options={analysis.columns}
               selected={selectedColumns}
-              onChange={setSelectedColumns}
+              onChange={(next) => setSelectedColumns((previous) => keepOrder(previous, next))}
               columns={4}
             />
           </Card>
+
+          <ColumnOrder columns={selectedColumns} onChange={setSelectedColumns} />
 
           <Card title="Column Filters" description="Default filters applied. You may modify the selections before generating. Only the selected values of a filtered column are kept; empty cells are shown as (blank).">
             <div className="flex flex-wrap gap-2 mb-4">

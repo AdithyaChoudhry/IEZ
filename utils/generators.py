@@ -21,6 +21,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 
 from utils.file_handler import workbook_to_bytes, dataframe_to_bytes, revised_tag_column
 from utils.fast_style import apply as fast_style
+from utils.list_format import format_list_sheet
 from utils.iodb_headers import is_r4, key as header_key
 
 # Shared cell style applied to all output cells in list generators
@@ -61,9 +62,11 @@ def generate_instrument_list(
     selected_columns: list[str],
     filters: dict | None = None,
     template_wb: openpyxl.Workbook | None = None,
+    layout_report: dict | None = None,
 ) -> tuple[bytes | None, str | None, str | None]:
     """
     Extract selected columns from the IODB DataFrame and produce a formatted Excel file.
+    The list sheet is formatted for A3 landscape printing (utils.list_format); `layout_report` receives that layout's figures.
     Optional `filters` dict: {column_name: [allowed_values]} applied before output.
     Optional `template_wb`: if provided, the filtered data is appended as a new sheet
     named 'Instrument List' at the end of the template workbook.
@@ -75,10 +78,16 @@ def generate_instrument_list(
         result = _apply_column_filters(df, filters)[available].copy()
         if result.empty:
             return None, None, "No rows remain after applying filters."
+        def _format(ws):
+            figures = format_list_sheet(ws, rows=len(result) + 1, cols=len(result.columns))
+            if layout_report is not None:
+                layout_report.update(figures)
+
         if template_wb is not None:
-            out_bytes = _append_sheet_to_workbook(result, template_wb, "Instrument List")
+            out_bytes = _append_sheet_to_workbook(result, template_wb, "Instrument List",
+                                                  before_save=lambda wb: _format(wb["Instrument List"]))
         else:
-            out_bytes = _build_formatted_list(result, "Sheet1")
+            out_bytes = _build_formatted_list(result, "Sheet1", finish=_format)
         return out_bytes, "Instrument List.xlsx", None
     except Exception as e:
         return None, None, f"Instrument List generation failed: {e}"
@@ -118,12 +127,14 @@ def generate_io_list(
         if result.empty:
             return None, None, "No rows remain after applying filters."
 
+        def _format(ws):
+            figures = format_list_sheet(ws, rows=len(result) + 1, cols=len(result.columns))
+            if layout_report is not None:
+                layout_report.update(figures)
+
         def _summary_step(wb):
             if template_wb is not None:
-                from utils.io_list_print import layout_list_sheet
-                figures = layout_list_sheet(wb["IO List"])
-                if layout_report is not None:
-                    layout_report.update(figures)
+                _format(wb["IO List"])
             if mode == WITH_SUMMARY:
                 from utils.io_summary import build_io_summary, append_io_summary_sheet
                 append_io_summary_sheet(wb, build_io_summary(filtered), classified_only=True)
@@ -133,7 +144,7 @@ def generate_io_list(
         if template_wb is not None:
             out_bytes = _append_sheet_to_workbook(result, template_wb, "IO List", before_save=_summary_step)
         else:
-            out_bytes = _build_formatted_list(result, "Sheet1")
+            out_bytes = _build_formatted_list(result, "Sheet1", finish=_format)
             if mode == WITH_SUMMARY:
                 wb = openpyxl.load_workbook(io.BytesIO(out_bytes))
                 _summary_step(wb)
@@ -197,12 +208,11 @@ def _append_sheet_to_workbook(
     return buf.read()
 
 
-def _build_formatted_list(df: pd.DataFrame, sheet_name: str) -> bytes:
+def _build_formatted_list(df: pd.DataFrame, sheet_name: str, finish=None) -> bytes:
     """
     Write a DataFrame to an Excel workbook with:
       - Calibri 14 font on every cell (bold for header row)
-      - Center + center + wrap_text alignment on every cell
-      - Auto-adjust column width to the longest value in each column
+    `finish(worksheet)` then applies the column widths, row heights, alignment, borders and print setup.
     Returns raw bytes of the xlsx file.
     """
     buf = io.BytesIO()
@@ -232,6 +242,9 @@ def _build_formatted_list(df: pd.DataFrame, sheet_name: str) -> bytes:
         # Apply column widths (cap between 10 and 60 chars)
         for col_idx, width in col_widths.items():
             ws.column_dimensions[get_column_letter(col_idx)].width = min(max(width + 4, 10), 60)
+
+        if finish is not None:
+            finish(ws)
 
     buf.seek(0)
     return buf.read()

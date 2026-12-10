@@ -449,7 +449,7 @@ export default function LugQuantityGenerator() {
               </div>
             </div>)}
 
-          <div className="mt-5"><DeliverableDownloads module="lug_quantity" filename={res.filename || 'Cable_Lug_Quantity_Report.xlsx'} cover={res.cover} onExcel={download} /></div>
+          <div className="mt-5"><DeliverableDownloads module="lug_quantity" filename={res.filename || 'Cable_Lug_Quantity_Report.xlsx'} onExcel={download} /></div>
         </Card>
       )}
     </div>

@@ -32,6 +32,7 @@ sys.path.insert(0, '/app')
 from utils.coversheet_template_analyzer import TemplateError, analyze
 from utils.coversheet_excel_fill import FillError, fill_template, validate_mapping
 from utils.coversheet_render import RenderError, render_pdf, sheet_model
+from utils.coversheet_mapping_view import printed_view, template_view
 
 router = APIRouter(prefix="/coversheet/template", tags=["Cover Sheet - Uploaded Template"])
 
@@ -82,6 +83,42 @@ async def analyze_template(file: UploadFile = File(...), sheet: Optional[str] = 
     try:
         return await run_in_threadpool(analyze, data, sheet or None)
     except TemplateError as exc:
+        raise HTTPException(422, str(exc))
+
+
+async def _read_for_view(file: UploadFile) -> bytes:
+    """The mapping view only reads the template, so it also accepts the .xlsm the Cover Sheet Builder allows."""
+    if not (file.filename or "").lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(400, "The coversheet template must be an Excel .xlsx or .xlsm file.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "The uploaded template is empty.")
+    if len(data) > MAX_TEMPLATE_BYTES:
+        raise HTTPException(413, "The template file is too large (limit 15 MB).")
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise HTTPException(400, "The uploaded file is not a valid Excel workbook (it may be corrupted or password protected).")
+    return data
+
+
+@router.post("/view")
+async def view_template(file: UploadFile = File(...), sheet: Optional[str] = Form(None),
+                        current_user: User = Depends(get_current_user)):
+    """Layout of one template sheet for the Visual Cell Mapping screen. Nothing is stored or changed."""
+    data = await _read_for_view(file)
+    try:
+        return await run_in_threadpool(template_view, data, sheet or None)
+    except (TemplateError, RenderError) as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/view/printed")
+async def view_printed(file: UploadFile = File(...), sheet: str = Form(...),
+                       current_user: User = Depends(get_current_user)):
+    """The template sheet as it prints (images), for objects the interactive grid cannot draw."""
+    data = await _read_for_view(file)
+    try:
+        return await run_in_threadpool(printed_view, data, sheet)
+    except (TemplateError, RenderError) as exc:
         raise HTTPException(422, str(exc))
 
 

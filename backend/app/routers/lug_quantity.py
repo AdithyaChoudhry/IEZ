@@ -240,8 +240,8 @@ def _job_run(job_id: str, user_key: str, data, name: str, rules, overrides, od_d
         stage("Writing the report")
         fname = "Cable_Lug_Quantity_Report.xlsx"
         if user_id is not None:
-            from .deliverables import finalize              # centralised cover sheet + Excel / PDF downloads
-            xlsx, fname, out["cover"] = finalize(user_id, "lug_quantity", project_id, xlsx, fname)
+            from .deliverables import finalize              # Excel / PDF downloads; this report has no cover sheet
+            finalize(user_id, "lug_quantity", project_id, xlsx, fname, with_cover=False)
         lug_cache[user_key] = {"bytes": xlsx, "filename": fname}
         try:
             xp, np_ = _report_path(user_key)

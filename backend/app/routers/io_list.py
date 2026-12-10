@@ -30,6 +30,7 @@ from utils.io_summary import build_io_summary, summary_diagnostics
 from utils import deliverable_output as DO
 from utils.io_list_document import STANDARD_TEMPLATE
 from utils.generators import _apply_column_filters
+from utils.list_format import scale_note
 
 STANDARD_TEMPLATE_NAME = "IO_List_Standard_Template.xlsx"
 
@@ -171,6 +172,7 @@ async def generate_io_list(
     standard = template_file is None                      # no template uploaded: the stored iEZ standard I/O List template is used
     cover_tpl = await cover_template_file.read() if cover_template_file is not None else None
     snapshot, basis_report, composed = None, None, None
+    layout: dict = {}
     from .deliverables import finalize, _pdf_slot
     if standard:
         template_bytes = STANDARD_TEMPLATE.read_bytes()
@@ -193,6 +195,7 @@ async def generate_io_list(
             filters=filters_dict if filters_dict else None,
             template_file=template_buffer,
             output_mode=output_mode,
+            layout_report=layout,
         )
 
     reg_params = {"selected_columns": columns_list, "filters": filters_dict, "output_mode": output_mode}
@@ -222,7 +225,8 @@ async def generate_io_list(
     elif output_mode == wa.WITH_SUMMARY:
         basis_report = await run_in_threadpool(_summary_report, iodb_bytes, filters_dict)
     out_bytes, filename, cover = await run_in_threadpool(partial(finalize, current_user.id, "io_list", project_id, out_bytes,
-                                                         filename, custom_template=cover_tpl, snapshot=snapshot, composed=composed))
+                                                         filename, custom_template=cover_tpl, snapshot=snapshot, composed=composed,
+                                                         own_layout=() if standard else ("IO List",)))
     if cover.get("cover_sheet") and cover["cover_sheet"] not in planned:
         planned = [cover["cover_sheet"]] + planned
     cache_key = f"{current_user.id}_io_list"
@@ -236,7 +240,9 @@ async def generate_io_list(
         template_filename=template_file.filename if template_file is not None else STANDARD_TEMPLATE_NAME,
     )
 
-    return ListGenerateResponse(filename=filename, message="I/O List generated successfully",
+    # the standard document reports a very small print size among its warnings; with an uploaded template it is added to the message
+    message = " ".join(filter(None, ["I/O List generated successfully", "" if standard else scale_note(layout)]))
+    return ListGenerateResponse(filename=filename, message=message,
                                  registry=registry, output_mode=output_mode, sheets=planned, cover=cover, basis=basis_report)
 
 

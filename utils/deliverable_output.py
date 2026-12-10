@@ -284,17 +284,18 @@ def _has_cable_header(ws) -> bool:
         return False
 
 
-def prepare_for_print(workbook: bytes) -> bytes:
+def prepare_for_print(workbook: bytes, keep: tuple = ()) -> bytes:
     """
     Page setup for the PDF copy only (the Excel deliverable keeps its own): long tables print one page wide over as
     many pages as needed with the column headings repeated - never squeezed onto one unreadable page - and wide tables
     use A3 landscape instead of Letter. Short sheets (cover sheet, a loop drawing) keep their own fit-to-page setup.
+    `keep`: names of sheets that already carry their finished print layout (Instrument List / I/O List) - printed exactly as in Excel.
     """
     wb = openpyxl.load_workbook(io.BytesIO(workbook))
     cover = find_cover_sheet(wb)
     changed = False
     for ws in wb.worksheets:
-        if ws.sheet_state != "visible":
+        if ws.sheet_state != "visible" or ws.title in keep:
             continue
         ps, props = ws.page_setup, ws.sheet_properties
         if props.pageSetUpPr is None:
@@ -346,11 +347,11 @@ def prepare_for_print(workbook: bytes) -> bytes:
     return restore_template_fidelity(buf.getvalue(), workbook, wb.sheetnames)
 
 
-def to_pdf(workbook: bytes, draft: bool = False, timeout: int = 240, prepare: bool = True) -> bytes:
+def to_pdf(workbook: bytes, draft: bool = False, timeout: int = 240, prepare: bool = True, keep: tuple = ()) -> bytes:
     """The final workbook as a PDF: every visible sheet in order, printed readably (see prepare_for_print).
     `prepare=False`: the workbook already carries its own print layout (finished datasheets)."""
     if prepare:
-        workbook = prepare_for_print(workbook)
+        workbook = prepare_for_print(workbook, keep)
     exe = soffice()
     if not exe:
         raise PdfUnavailable("PDF conversion is not available on this server: LibreOffice is not installed.")

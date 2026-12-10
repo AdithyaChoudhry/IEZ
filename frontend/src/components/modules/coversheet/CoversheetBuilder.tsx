@@ -15,6 +15,7 @@ import Alert from '../../ui/Alert';
 import Badge from '../../ui/Badge';
 import Button from '../../ui/Button';
 import { ModelPreview } from './TemplateCoverSheet';
+import VisualCellMapper from './VisualCellMapper';
 
 // ── types ──────────────────────────────────────────────────────────────────────
 type Level = 'error' | 'warning' | 'info';
@@ -148,6 +149,10 @@ export default function CoversheetBuilder() {
   const [tplBusy, setTplBusy] = useState(false);
   const [picker, setPicker] = useState<{ key: string; index: number } | null>(null);
   const [clearHistory, setClearHistory] = useState(true);
+  const [mappingIssues, setMappingIssues] = useState<string[]>([]);
+  const mapperRef = useRef<HTMLDivElement>(null);
+  const revisionRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   // stage 4-6
   const [vals, setVals] = useState({ revision: '', revision_date: todayIso(), prepared_by: '', checked_by: '', approved_by: '' });
   const [sigs, setSigs] = useState<Record<string, File | null>>({ sig_prepared: null, sig_checked: null, sig_approved: null });
@@ -256,8 +261,29 @@ export default function CoversheetBuilder() {
     for (const k of ['prepared_by', 'checked_by', 'approved_by'] as const) if (placed(f[k]) && !vals[k].trim()) p.push(`${f[k].label}: enter a name or skip the field (stage 5).`);
     for (const k of SIG_KEYS) if (sigs[k] && !placed(f[k])) p.push(`${f[k].label}: assign and confirm its location in stage 3, or remove the signature.`);
     if (analysis.kind === 'excel' && !formats.xlsx && !formats.pdf) p.push('Choose Excel and/or PDF output (stage 8).');
-    return p;
-  }, [mdl, selected, analysis, vals, sigs, formats]);
+    return analysis.kind === 'excel' ? [...mappingIssues, ...p] : p;
+  }, [mdl, selected, analysis, vals, sigs, formats, mappingIssues]);
+
+  /** the automatic mapping of this template again; the mapper decides what to apply */
+  const reanalyse = async () => {
+    if (!tplFile || !analysis) return null;
+    try {
+      const fd = new FormData(); fd.append('file', tplFile); fd.append('kind', 'excel'); if (analysis.sheet) fd.append('sheet', analysis.sheet);
+      const r = await api.post<Analysis>('/coversheet/builder/template/analyze', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      return r.data.fields;
+    } catch (e: any) { setError(errText(e, 'The template could not be analysed.')); return null; }
+  };
+  const fieldValues: Record<string, { value: string; source: string }> = {
+    document_number: { source: 'MDL record', value: coverNumber },
+    document_name: { source: 'MDL record', value: selected?.document_name || '' },
+    document_description: { source: 'MDL record', value: selected?.document_description || '' },
+    revision: { source: 'Stage 4', value: vals.revision },
+    revision_date: { source: 'Stage 4', value: vals.revision_date },
+    prepared_by: { source: 'Stage 5', value: vals.prepared_by },
+    checked_by: { source: 'Stage 5', value: vals.checked_by },
+    approved_by: { source: 'Stage 5', value: vals.approved_by },
+    ...Object.fromEntries(SIG_KEYS.map(k => [k, { source: 'Stage 6 upload', value: sigs[k]?.name || '' }])),
+  };
 
   const formData = () => {
     const fd = new FormData();
@@ -444,6 +470,21 @@ export default function CoversheetBuilder() {
               : <>{analysis.pages?.length} page(s) · {analysis.pages?.map(p => `${Math.round(p.width)} × ${Math.round(p.height)} pt`).join(', ')}</>}
           </p>
           {analysis.notes?.map(n => <p key={n} className="text-xs flex gap-1.5" style={{ color: 'var(--gold)' }}><AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{n}</p>)}
+          {analysis.kind === 'excel' && tplFile ? (
+            <div ref={mapperRef} className="space-y-2">
+              <p className="text-xs" style={{ color: 'var(--t2)' }}>Press <b>Select Cell</b> beside a field, then click the cell on the template. Only confirmed cells are written; you can also type a cell address (or a range like C20:E22 for a signature).</p>
+              <VisualCellMapper
+                file={tplFile} sheet={analysis.sheet!} sheets={analysis.sheets || []} onSheetChange={s => analyzeTpl(tplFile, 'excel', s)}
+                fields={analysis.fields} order={FIELD_ORDER} onChange={next => { setAnalysis({ ...analysis, fields: next }); stale(); }}
+                table={analysis.table as { header_row: number; direction: string; entry_rows?: number[] } | null}
+                values={fieldValues} onReanalyse={reanalyse}
+                onPreview={() => { runPreview(); setTimeout(() => previewRef.current?.scrollIntoView({ behavior: 'smooth' }), 300); }}
+                previewBlocked={problems[0] || ''} previewing={previewing}
+                onContinue={() => revisionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                onIssues={setMappingIssues}
+              />
+            </div>
+          ) : (<>
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-xs flex-1 min-w-[240px]" style={{ color: 'var(--t2)' }}>Only confirmed locations are written. Detections marked Review need your decision; assign anything not found{analysis.kind === 'excel' ? ' (cell like C5, or a range like C20:E22 for a signature)' : ' by drawing its box on the page'}.</p>
             <Button size="sm" variant="secondary" onClick={confirmDetected}><CheckCircle2 className="w-3.5 h-3.5" /> Confirm detected locations</Button>
@@ -495,6 +536,7 @@ export default function CoversheetBuilder() {
               </tbody>
             </table>
           </div>
+          </>)}
           {analysis.kind === 'excel' && !!analysis.table && (
             <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--t1)' }}>
               <input type="checkbox" checked={clearHistory} onChange={e => { setClearHistory(e.target.checked); stale(); }} />
@@ -504,6 +546,7 @@ export default function CoversheetBuilder() {
 
       {/* 4 ─ revision */}
       <Stage n={4} title="Revision details" state={st(s4, s3)}>
+        <div ref={revisionRef} />
         <div className="grid gap-3 sm:grid-cols-2 max-w-xl">
           <label className="text-xs space-y-1" style={{ color: 'var(--t2)' }}>Revision number *
             <input className={inp} style={inpS} value={vals.revision} placeholder="e.g. 0, 1, A, R2" onChange={e => { setVals(v => ({ ...v, revision: e.target.value })); stale(); }} /></label>
@@ -563,7 +606,10 @@ export default function CoversheetBuilder() {
 
       {/* 7 ─ preview */}
       <Stage n={7} title="Preview" sub="The populated coversheet exactly as it will be generated" state={st(!!preview, !problems.length)}>
-        <Button variant="secondary" onClick={runPreview} loading={previewing} disabled={!!problems.length}><Eye className="w-4 h-4" /> Build preview</Button>
+        <div ref={previewRef} className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={runPreview} loading={previewing} disabled={!!problems.length}><Eye className="w-4 h-4" /> Build preview</Button>
+          {preview && analysis?.kind === 'excel' && <Button variant="secondary" onClick={() => mapperRef.current?.scrollIntoView({ behavior: 'smooth' })}><Pencil className="w-4 h-4" /> Edit Mapping</Button>}
+        </div>
         {preview && (<>
           {preview.warnings.map(w => <p key={w} className="text-xs flex gap-1.5" style={{ color: 'var(--gold)' }}><AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{w}</p>)}
           {preview.kind === 'excel' && preview.model && <ModelPreview model={preview.model} />}

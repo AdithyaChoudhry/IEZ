@@ -35,6 +35,7 @@ def process_instrument_list(
     selected_columns: list[str],
     filters: dict | None = None,
     template_file=None,
+    layout_report: dict | None = None,
 ) -> tuple[bytes | None, str | None, str | None]:
     """
     Full pipeline: read IODB → (optionally filter) → generate instrument list.
@@ -52,7 +53,7 @@ def process_instrument_list(
         if err:
             return None, None, f"Failed to load template: {err}"
 
-    return generate_instrument_list(df, selected_columns, filters=filters, template_wb=template_wb)
+    return generate_instrument_list(df, selected_columns, filters=filters, template_wb=template_wb, layout_report=layout_report)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -65,6 +66,7 @@ def process_io_list(
     filters: dict | None = None,
     template_file=None,
     output_mode: str = "WITHOUT_SUMMARY",
+    layout_report: dict | None = None,
 ) -> tuple[bytes | None, str | None, str | None]:
     """
     Full pipeline: read IODB → (optionally filter) → generate I/O list.
@@ -91,7 +93,7 @@ def process_io_list(
             return None, None, f"Failed to load template: {err}"
 
     out_bytes, filename, err = generate_io_list(df, selected_columns, filters=filters, template_wb=template_wb,
-                                                output_mode=output_mode)
+                                                output_mode=output_mode, layout_report=layout_report)
     if out_bytes and template_bytes:
         # put back template drawings (logos, grouped pictures) that openpyxl cannot round-trip;
         # the generated sheets are rebuilt by iEZ and are not touched
@@ -140,7 +142,8 @@ def process_datasheets(
         for file_bytes, filename in results:
             zf.writestr(filename, file_bytes)
     zip_buf.seek(0)
-    return zip_buf.read(), "Datasheets.zip", None
+    from utils.sample_stamp import remove_sample_stamps_in_zip
+    return remove_sample_stamps_in_zip(zip_buf.read()), "Datasheets.zip", None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -174,6 +177,9 @@ def process_datasheets_v2(
         threshold=fuzzy_threshold,
         progress_callback=progress_callback,
     )
+    if zip_bytes:
+        from utils.sample_stamp import remove_sample_stamps_in_zip
+        zip_bytes = remove_sample_stamps_in_zip(zip_bytes)
     return zip_bytes, filename, err, logs
 
 

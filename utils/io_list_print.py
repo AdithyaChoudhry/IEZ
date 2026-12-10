@@ -12,34 +12,20 @@ No cell value of the engineering content is changed here.
 from __future__ import annotations
 
 import io
-import math
 import re
-import textwrap
 import zipfile
-from functools import lru_cache
 from typing import Optional
 
 import openpyxl
 from openpyxl.cell.cell import MergedCell
-from openpyxl.styles import Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.page import PageMargins
 from openpyxl.worksheet.pagebreak import ColBreak, RowBreak
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from utils.fast_style import apply as apply_style
 from utils.workbook_assembly import _sheet_paths
 
 PAPER = {"A3": 8, "A4": 9}
-
-# IO List: column widths are chosen from the actual contents so that the whole table is readable on one A3 landscape page width
-_LIST_BUDGET = 260.0          # total column width (Excel units) aimed at; about 85 % print scale on A3 landscape
-_CHARS_PER_UNIT = 0.72        # Calibri 14 characters per unit of column width (upper-case engineering text)
-_LINE_PT, _PAD_PT = 18.75, 3.0
-_MIN_COL, _MAX_WORD_COL = 7.0, 28.0
-_A3_PRINTABLE_PT = 1190.5 - 2 * 18.0
-_THIN = Side(style="thin", color="000000")
-_GRID = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 
 
 def page_setup(ws, paper: str, orientation: str, fit_height: int, area: Optional[str] = None, titles: Optional[str] = None,
@@ -81,46 +67,10 @@ def content_area(ws) -> str:
 
 
 # ── IO List ─────────────────────────────────────────────────────────────────────────────────────────────────────
-@lru_cache(maxsize=65536)
-def _lines(text: str, per_line: int) -> int:
-    return sum(max(1, len(textwrap.wrap(part, per_line, break_long_words=True))) if part.strip() else 1 for part in text.split("\n"))
-
-
-def _list_widths(headers: list[str], columns: list[list[str]]) -> list[float]:
-    need, least = [], []
-    for head, values in zip(headers, columns):
-        lengths = sorted(len(v) for v in values) or [0]
-        typical = lengths[int(0.9 * (len(lengths) - 1))]
-        words = sorted((max((len(w) for w in v.split()), default=0) for v in values)) or [0]
-        word = max(max((len(w) for w in head.split()), default=1) * 1.08, words[int(0.99 * (len(words) - 1))])    # bold heading words a bit wider
-        lo = min(_MAX_WORD_COL, max(_MIN_COL, word / _CHARS_PER_UNIT + 1.5))
-        least.append(lo)
-        need.append(max(lo, typical / _CHARS_PER_UNIT + 1.5))
-    spare = max(0.0, _LIST_BUDGET - sum(least))
-    extra = sum(n - lo for n, lo in zip(need, least))
-    share = min(1.0, spare / extra) if extra else 0.0
-    return [round(lo + (n - lo) * share, 1) for n, lo in zip(need, least)]
-
-
 def layout_list_sheet(ws) -> dict:
-    """Print layout of the generated IO List sheet (row 1 = column headings). -> {"columns", "rows", "scale", "font_pt"}."""
-    rows, ncols = ws.max_row, ws.max_column
-    text = [["" if ws.cell(r, c).value is None else str(ws.cell(r, c).value) for c in range(1, ncols + 1)] for r in range(1, rows + 1)]
-    widths = _list_widths(text[0], [[text[r][c] for r in range(1, rows)] for c in range(ncols)])
-    for c, w in enumerate(widths, 1):
-        ws.column_dimensions[get_column_letter(c)].width = w
-    per = [max(1, int((w - 1) * _CHARS_PER_UNIT)) for w in widths]
-    for r in range(1, rows + 1):
-        head = r == 1
-        n = max(_lines(text[r - 1][c], max(1, int(per[c] * 0.92)) if head else per[c]) for c in range(ncols))
-        ws.row_dimensions[r].height = round(n * _LINE_PT + _PAD_PT, 2)
-        for c in range(1, ncols + 1):
-            apply_style(ws.cell(r, c), border=_GRID)
-    page_setup(ws, "A3", "landscape", 0, area=f"A1:{get_column_letter(ncols)}{rows}", titles="1:1",
-               margins=PageMargins(left=0.25, right=0.25, top=0.4, bottom=0.4, header=0.2, footer=0.2))
-    ws.print_options.horizontalCentered = True
-    scale = min(1.0, _A3_PRINTABLE_PT / (sum(widths) * 5.25 + 3.75 * ncols))
-    return {"columns": ncols, "rows": rows, "scale": round(scale, 2), "font_pt": round(14 * scale, 1)}
+    """Formatting and print layout of the generated IO List sheet (row 1 = column headings). -> {"columns", "rows", "scale", "font_pt"}."""
+    from utils.list_format import format_list_sheet
+    return format_list_sheet(ws)
 
 
 # ── the cover sheet copy ────────────────────────────────────────────────────────────────────────────────────────

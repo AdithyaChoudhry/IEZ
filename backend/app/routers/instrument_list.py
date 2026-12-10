@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from typing import Optional
 import io
 import json
+from functools import partial
 
 from ..offload import off_main_loop
 from ..deps import get_current_user
@@ -18,6 +19,7 @@ from ..models.list_generator import ListAnalyzeResponse, ListGenerateResponse
 import sys
 sys.path.insert(0, '/app')
 from utils.template_processor import analyze_iodb_for_list, process_instrument_list
+from utils.list_format import scale_note
 
 
 router = APIRouter(prefix="/instrument-list", tags=["Instrument List"])
@@ -76,11 +78,13 @@ async def generate_instrument_list(
         template_bytes = await template_file.read()
         template_buffer = io.BytesIO(template_bytes)
 
+    layout: dict = {}
     out_bytes, filename, err = process_instrument_list(
         io.BytesIO(iodb_bytes),
         columns_list,
         filters=filters_dict if filters_dict else None,
         template_file=template_buffer,
+        layout_report=layout,
     )
 
     reg_params = {"selected_columns": columns_list, "filters": filters_dict}
@@ -93,8 +97,9 @@ async def generate_instrument_list(
 
     from .deliverables import finalize
     cover_tpl = await cover_template_file.read() if cover_template_file is not None else None
-    out_bytes, filename, cover = await run_in_threadpool(finalize, current_user.id, "instrument_list", project_id, out_bytes,
-                                                         filename, custom_template=cover_tpl)
+    list_sheet = "Instrument List" if template_bytes is not None else "Sheet1"
+    out_bytes, filename, cover = await run_in_threadpool(partial(finalize, current_user.id, "instrument_list", project_id, out_bytes,
+                                                                 filename, custom_template=cover_tpl, own_layout=(list_sheet,)))
     cache_key = f"{current_user.id}_instrument_list"
     instrument_list_cache[cache_key] = {"bytes": out_bytes, "filename": filename}
 
@@ -106,7 +111,8 @@ async def generate_instrument_list(
         template_filename=template_file.filename if template_file is not None else None,
     )
 
-    return ListGenerateResponse(filename=filename, message="Instrument List generated successfully",
+    message = " ".join(filter(None, ["Instrument List generated successfully", scale_note(layout)]))
+    return ListGenerateResponse(filename=filename, message=message,
                                  registry=registry, cover=cover)
 
 

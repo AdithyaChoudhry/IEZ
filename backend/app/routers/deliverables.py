@@ -74,19 +74,28 @@ def _cover_context(db: Session, resolution: dict) -> dict:
 
 def finalize(user_id, module: str, project_id: Optional[str], data: bytes, filename: str, *, sub_key: str = "",
              sub_label: str = "", custom_template: Optional[bytes] = None, db: Optional[Session] = None,
-             snapshot: Optional[dict] = None, composed: Optional[dict] = None,
-             finisher: Optional[Callable[[bytes, str, Optional[dict]], bytes]] = None) -> tuple[bytes, str, dict]:
+             snapshot: Optional[dict] = None, composed: Optional[dict] = None, own_layout: tuple = (),
+             finisher: Optional[Callable[[bytes, str, Optional[dict]], bytes]] = None,
+             cleaner: Optional[Callable[[bytes, str], bytes]] = None, with_cover: bool = True) -> tuple[bytes, str, dict]:
     """
     -> (final bytes, file name, cover info). The cover sheet of the project's MDL document is put first in the workbook
     (or in place of the template's own cover sheet). Without a resolvable cover the workbook is
     returned unchanged with the reason. The result is remembered for the Excel / PDF downloads.
+    `with_cover=False` (Cable Lug Quantity): this document has no cover sheet; only the downloads are prepared.
     `snapshot` (optional): a cover resolution + cover workbook taken earlier in the same request ({"resolution", "cover", "warnings",
     "message"}); it is used instead of resolving again, so the document metadata and the inserted cover are one consistent snapshot.
     `composed` (optional, I/O List standard document): {"bytes": the finished workbook, its cover already inserted, "cover_sheet": name or
     None, "pdf": the PDF of exactly that workbook or None, "renderer": workbook -> PDF}; the workbook is then served as it is.
+    `cleaner` (optional, datasheets): (document, file name) -> document; the very last step, also when the finisher failed.
+    `own_layout` (optional, Instrument List / I/O List): sheets that print exactly as the workbook defines them.
     `finisher` (optional, datasheets): (workbook or zip, file name, cover context or None) -> the finished document, which also
     carries its own print layout. The cover context is {"values": {...}} of the cover that was put in.
     """
+    if not with_cover:
+        _outputs[(user_id, module)] = {"bytes": data, "filename": filename, "info": {"applied": False}, "pdf": None, "pdf_status": None,
+                                       "pdf_error": None, "digest": hashlib.sha256(data).hexdigest(), "renderer": None,
+                                       "prepare_pdf": True, "own_layout": ()}
+        return data, filename, {"applied": False}
     own = db is None
     db = db or SessionLocal()
     info: dict = {"applied": False}
@@ -133,10 +142,13 @@ def finalize(user_id, module: str, project_id: Optional[str], data: bytes, filen
         except Exception as e:                                   # the engineering output is never lost to its formatting
             logger.exception("Finishing the %s document failed", module)
             info["warnings"] = list(info.get("warnings") or []) + [f"The final document formatting could not be applied: {e}"]
+    if cleaner is not None:
+        data = cleaner(data, filename)
     ready = composed.get("pdf") if composed else None
     _outputs[(user_id, module)] = {"bytes": data, "filename": filename, "info": info, "pdf": ready, "pdf_status": "done" if ready else None,
                                    "pdf_error": None, "digest": hashlib.sha256(data).hexdigest(),
-                                   "renderer": composed.get("renderer") if composed else None, "prepare_pdf": not finished}
+                                   "renderer": composed.get("renderer") if composed else None, "prepare_pdf": not finished,
+                                   "own_layout": tuple(own_layout)}
     return data, filename, info
 
 
@@ -216,7 +228,8 @@ def _convert(out: dict) -> None:
             elif out.get("renderer"):                    # a document that carries its own print settings
                 pdf = out["renderer"](out["bytes"])
             else:
-                pdf = DO.to_pdf(out["bytes"], draft, prepare=out.get("prepare_pdf", True))
+                keep = {"keep": out["own_layout"]} if out.get("own_layout") else {}
+                pdf = DO.to_pdf(out["bytes"], draft, prepare=out.get("prepare_pdf", True), **keep)
         out.update(pdf=pdf, pdf_status="done")
     except DO.PdfUnavailable as e:
         out.update(pdf_status="error", pdf_error=PDF_FAILED + str(e))

@@ -115,8 +115,10 @@ def _display(v, fmt: str) -> str:
     return str(v)
 
 
-def sheet_model(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[bytes] = None) -> dict:
-    """Layout model of one sheet in pixel units (96 dpi). `fallback_bytes` supplies cached formula results."""
+def sheet_model(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[bytes] = None,
+                bounds: Optional[tuple] = None) -> dict:
+    """Layout model of one sheet in pixel units (96 dpi). `fallback_bytes` supplies cached formula results.
+    `bounds` (min_row, min_col, max_row, max_col) overrides the printed range (the cell mapping view starts at A1)."""
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     if sheet_name not in wb.sheetnames:
         raise RenderError(f"Sheet '{sheet_name}' is missing from the generated workbook.")
@@ -132,7 +134,7 @@ def sheet_model(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[byt
                             cached[cl.coordinate] = cl.value
             except Exception:
                 pass
-    r1, c1, r2, c2 = _used_range(ws)
+    r1, c1, r2, c2 = bounds or _used_range(ws)
     widths, heights = _dims(ws, r2, c2)
     xs = [0.0]
     for w in widths[c1 - 1:c2]:

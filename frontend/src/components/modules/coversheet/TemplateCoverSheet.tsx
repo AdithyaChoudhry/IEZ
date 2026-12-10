@@ -10,12 +10,13 @@
  * not been confirmed here.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Download, Eye, FileUp, Loader2, Search, X, AlertTriangle } from 'lucide-react';
+import { Download, Eye, FileUp, Loader2, Search, AlertTriangle } from 'lucide-react';
 import api from '@/services/api';
 import { getCurrentProject, subscribeProject } from '@/services/projectContext';
 import Alert from '../../ui/Alert';
 import Button from '../../ui/Button';
 import type { MdlRecord } from './MdlSelector';
+import VisualCellMapper from './VisualCellMapper';
 
 type Confidence = 'high' | 'medium' | 'none';
 interface Target { cell: string; mode: string; current?: string; confirmed: boolean; label?: string; where?: string; note?: string; optional?: boolean }
@@ -33,14 +34,12 @@ interface ModelCell {
   r: number; c: number; rs: number; cs: number; t: string; bg: string | null; h: string; v: string; w: boolean; rot: number;
   b: Record<string, [string, string]>; f: { n: string; s: number; b: boolean; i: boolean; u: boolean; c: string };
 }
-interface Model {
+export interface Model {
   width: number; height: number; xs: number[]; ys: number[]; cells: ModelCell[];
   images: { x: number; y: number; w: number; h: number; mime: string; b64: string }[]; orientation: string;
 }
 
 const FIELD_ORDER = ['document_number', 'document_description', 'revision', 'date', 'prepared_by', 'checked_by', 'approved_by'];
-const PART_ORDER = ['job_no', 'project_no', 'doc_code', 'serial_no'];
-const PART_LABEL: Record<string, string> = { job_no: 'Job No.', project_no: 'Project', doc_code: 'Doc. Code', serial_no: 'Serial No.' };
 const MAP_KEY = 'iez_cs_template_mapping';
 const errText = (e: any, fallback: string) => {
   const d = e?.response?.data?.detail;
@@ -57,10 +56,31 @@ const blobError = async (e: any, fallback: string) => {
 const sigOf = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
-function ConfBadge({ c }: { c: Confidence }) {
-  const m = { high: ['High', '#4ade80', 'rgba(74,222,128,0.12)'], medium: ['Medium - review', 'var(--gold)', 'var(--gold-dim)'],
-    none: ['Not found', 'var(--rose)', 'rgba(248,113,113,0.1)'] }[c];
-  return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color: m[1], background: m[2] }}>{m[0]}</span>;
+/** The cells and pictures of a layout model, in the model's own pixel coordinates. */
+export function SheetCells({ model }: { model: Model }) {
+  const edge = (s: [string, string] | undefined) => s ? `${/medium|thick|double/.test(s[0]) ? 2 : 1}px ${s[0] === 'dashed' || s[0] === 'mediumDashed' ? 'dashed' : s[0] === 'dotted' ? 'dotted' : 'solid'} ${s[1]}` : undefined;
+  return (<>
+    {model.cells.map((c, i) => {
+      const x = model.xs[c.c], y = model.ys[c.r];
+      const w = model.xs[Math.min(c.c + c.cs, model.xs.length - 1)] - x, h = model.ys[Math.min(c.r + c.rs, model.ys.length - 1)] - y;
+      if (w <= 0 || h <= 0) return null;                       // hidden row or column
+      return (
+        <div key={i} style={{
+          position: 'absolute', left: x, top: y, width: w, height: h, boxSizing: 'border-box', overflow: 'hidden',
+          background: c.bg || undefined, borderLeft: edge(c.b.l), borderRight: edge(c.b.r), borderTop: edge(c.b.t), borderBottom: edge(c.b.b),
+          display: 'flex', padding: '0 3px',
+          alignItems: c.v === 'center' || c.v === 'centre' ? 'center' : c.v === 'top' ? 'flex-start' : 'flex-end',
+          justifyContent: c.h === 'center' || c.h === 'centerContinuous' ? 'center' : c.h === 'right' ? 'flex-end' : 'flex-start',
+          textAlign: c.h === 'center' ? 'center' : c.h === 'right' ? 'right' : 'left',
+          fontFamily: `${c.f.n}, Arial, sans-serif`, fontSize: c.f.s * 1.333, fontWeight: c.f.b ? 700 : 400, fontStyle: c.f.i ? 'italic' : 'normal',
+          textDecoration: c.f.u ? 'underline' : undefined, color: c.f.c, whiteSpace: c.w || c.t.includes('\n') ? 'pre-wrap' : 'pre', lineHeight: 1.15,
+        }}>{c.t}</div>
+      );
+    })}
+    {model.images.map((im, i) => (
+      <img key={i} src={`data:${im.mime};base64,${im.b64}`} alt="" style={{ position: 'absolute', left: im.x, top: im.y, width: im.w, height: im.h }} />
+    ))}
+  </>);
 }
 
 /** Draws the layout model the server built from the generated workbook (the same model the fallback PDF uses). */
@@ -71,30 +91,11 @@ export function ModelPreview({ model }: { model: Model }) {
     const fit = () => { if (wrap.current) setScale(Math.min(1, (wrap.current.clientWidth - 2) / model.width)); };
     fit(); window.addEventListener('resize', fit); return () => window.removeEventListener('resize', fit);
   }, [model.width]);
-  const edge = (s: [string, string] | undefined) => s ? `${/medium|thick|double/.test(s[0]) ? 2 : 1}px ${s[0] === 'dashed' || s[0] === 'mediumDashed' ? 'dashed' : s[0] === 'dotted' ? 'dotted' : 'solid'} ${s[1]}` : undefined;
   return (
     <div ref={wrap} className="w-full overflow-hidden rounded-lg" style={{ background: '#e5e7eb', padding: 1 }}>
       <div style={{ width: model.width * scale, height: model.height * scale, position: 'relative', background: '#fff', margin: '0 auto' }}>
         <div style={{ width: model.width, height: model.height, transform: `scale(${scale})`, transformOrigin: 'top left', position: 'absolute' }}>
-          {model.cells.map((c, i) => {
-            const x = model.xs[c.c], y = model.ys[c.r];
-            const w = model.xs[Math.min(c.c + c.cs, model.xs.length - 1)] - x, h = model.ys[Math.min(c.r + c.rs, model.ys.length - 1)] - y;
-            return (
-              <div key={i} style={{
-                position: 'absolute', left: x, top: y, width: w, height: h, boxSizing: 'border-box', overflow: 'hidden',
-                background: c.bg || undefined, borderLeft: edge(c.b.l), borderRight: edge(c.b.r), borderTop: edge(c.b.t), borderBottom: edge(c.b.b),
-                display: 'flex', padding: '0 3px',
-                alignItems: c.v === 'center' || c.v === 'centre' ? 'center' : c.v === 'top' ? 'flex-start' : 'flex-end',
-                justifyContent: c.h === 'center' || c.h === 'centerContinuous' ? 'center' : c.h === 'right' ? 'flex-end' : 'flex-start',
-                textAlign: c.h === 'center' ? 'center' : c.h === 'right' ? 'right' : 'left',
-                fontFamily: `${c.f.n}, Arial, sans-serif`, fontSize: c.f.s * 1.333, fontWeight: c.f.b ? 700 : 400, fontStyle: c.f.i ? 'italic' : 'normal',
-                textDecoration: c.f.u ? 'underline' : undefined, color: c.f.c, whiteSpace: c.w || c.t.includes('\n') ? 'pre-wrap' : 'pre', lineHeight: 1.15,
-              }}>{c.t}</div>
-            );
-          })}
-          {model.images.map((im, i) => (
-            <img key={i} src={`data:${im.mime};base64,${im.b64}`} alt="" style={{ position: 'absolute', left: im.x, top: im.y, width: im.w, height: im.h }} />
-          ))}
+          <SheetCells model={model} />
         </div>
       </div>
     </div>
@@ -128,6 +129,10 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
   const [previewDoc, setPreviewDoc] = useState('');
   const [generating, setGenerating] = useState(false);
   const [done, setDone] = useState<{ filename: string; kind: string; files: string[]; warnings: string[]; engine: string | null; message: string } | null>(null);
+  const [mappingIssues, setMappingIssues] = useState<string[]>([]);
+  const mapperRef = useRef<HTMLDivElement>(null);
+  const documentsRef = useRef<HTMLDivElement>(null);
+  const outputRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => subscribeProject(setProjectId), []);
   const pickedList = useMemo(() => Object.values(picked), [picked]);
@@ -155,27 +160,14 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
     setAnalysis({ ...analysis, fields: next }); setPreview(null); setDone(null);
     try { sessionStorage.setItem(MAP_KEY, JSON.stringify({ sig: sigOf(file), sheet: analysis.sheet, fields: next })); } catch { /* optional */ }
   };
-  const patchField = (k: string, patch: Partial<FieldMap>) => analysis && updateFields({ ...analysis.fields, [k]: { ...analysis.fields[k], ...patch } });
-  const patchTarget = (k: string, i: number, patch: Partial<Target>) => {
-    if (!analysis) return;
-    const f = analysis.fields[k];
-    patchField(k, { targets: f.targets.map((t, j) => j === i ? { ...t, ...patch } : t) });
-  };
-  const addTarget = (k: string) => analysis && patchField(k, { targets: [...analysis.fields[k].targets, { cell: '', mode: 'replace', confirmed: false }] });
-  const removeTarget = (k: string, i: number) => analysis && patchField(k, { targets: analysis.fields[k].targets.filter((_, j) => j !== i) });
-  const patchPart = (k: string, p: string, patch: Partial<Part>) => {
-    if (!analysis) return;
-    const f = analysis.fields[k];
-    patchField(k, { parts: { ...(f.parts || {}), [p]: { ...(f.parts?.[p] || { cell: '', confirmed: false }), ...patch } } });
-  };
-
-  const confirmAllHigh = () => {
-    if (!analysis) return;
-    const next: Record<string, FieldMap> = {};
-    for (const [k, f] of Object.entries(analysis.fields)) {
-      next[k] = f.confidence === 'none' ? f : { ...f, targets: f.targets.map(t => ({ ...t, confirmed: !!t.cell })), parts: f.parts && Object.fromEntries(Object.entries(f.parts).map(([p, v]) => [p, { ...v, confirmed: !!v.cell }])) };
-    }
-    updateFields(next);
+  /** the automatic mapping of this template again; the mapper decides what to apply */
+  const reanalyse = async () => {
+    if (!file || !analysis) return null;
+    try {
+      const fd = new FormData(); fd.append('file', file); fd.append('sheet', analysis.sheet);
+      const r = await api.post<Analysis>('/coversheet/template/analyze', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      return r.data.fields;
+    } catch (e: any) { setError(errText(e, 'The template could not be analysed.')); return null; }
   };
 
   // ── MDL search / multi-select ──
@@ -215,8 +207,19 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
       if (has && !fm.skipped && !(vals as any)[k].trim()) out.push(`${label} is required (or skip the field).`);
     }
     if (!formats.xlsx && !formats.pdf) out.push('Choose Excel and/or PDF output.');
-    return out;
-  }, [file, analysis, pickedList.length, vals, formats]);
+    return [...mappingIssues, ...out];
+  }, [file, analysis, pickedList.length, vals, formats, mappingIssues]);
+
+  const first = pickedList.find(d => d.mdl_record_id === previewDoc) || pickedList[0];
+  const fieldValues = {
+    document_number: { source: 'MDL', value: first?.document_number || '' },
+    document_description: { source: 'MDL', value: first?.document_name || '' },
+    revision: { source: 'Your input', value: vals.revision },
+    date: { source: 'Your input', value: vals.date },
+    prepared_by: { source: 'Your input', value: vals.prepared_by },
+    checked_by: { source: 'Your input', value: vals.checked_by },
+    approved_by: { source: 'Your input', value: vals.approved_by },
+  };
 
   const body = (docs: MdlRecord[]) => JSON.stringify({
     project_id: projectId, record_ids: docs.map(d => d.mdl_record_id), sheet: analysis?.sheet,
@@ -287,55 +290,20 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
         <p className="text-xs" style={{ color: 'var(--t2)' }}>Your master template is only read - every output is a new file. The field mapping you confirm below is kept for this browser session only.</p>
       </div>
 
-      {/* 2. mapping review */}
-      {analysis && (
-        <div className="rounded-2xl p-5 space-y-3" style={card}>
-          <div className="flex items-center gap-3">
-            <p className="text-sm font-bold flex-1" style={{ color: 'var(--t0)' }}>2 · Field mapping review</p>
-            <Button size="sm" variant="secondary" onClick={confirmAllHigh}><CheckCircle2 className="w-3.5 h-3.5" /> Confirm detected cells</Button>
-          </div>
-          <p className="text-xs" style={{ color: 'var(--t2)' }}>Only confirmed cells are written. Correct any cell address that is wrong (e.g. <span className="font-mono">C5</span>); fields shown as Medium or Not found need your decision.</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead><tr style={{ color: 'var(--t2)' }} className="text-left"><th className="py-1.5 pr-3">Field</th><th className="pr-3">Confidence</th><th className="pr-3">Template cell(s)</th><th>Source</th></tr></thead>
-              <tbody>
-                {FIELD_ORDER.map(k => {
-                  const f = analysis.fields[k];
-                  return (
-                    <tr key={k} className="align-top" style={{ borderTop: '1px solid var(--b1)' }}>
-                      <td className="py-2 pr-3 font-semibold" style={{ color: 'var(--t0)' }}>{f.label}{f.required && <span style={{ color: 'var(--rose)' }}> *</span>}</td>
-                      <td className="pr-3 py-2"><ConfBadge c={f.confidence} /><p className="mt-1 max-w-[210px]" style={{ color: 'var(--t2)' }}>{f.reason}</p></td>
-                      <td className="py-2 pr-3 space-y-1.5">
-                        {f.skipped ? <span style={{ color: 'var(--t2)' }}>Skipped</span> : (<>
-                          {f.targets.map((t, i) => (
-                            <div key={i} className="flex items-center gap-2">
-                              <input type="checkbox" checked={t.confirmed} disabled={!t.cell.trim()} onChange={e => patchTarget(k, i, { confirmed: e.target.checked })} title="Confirmed - write to this cell" />
-                              <input className={`${input} w-20 font-mono uppercase`} style={inputStyle} value={t.cell} placeholder="Cell"
-                                onChange={e => patchTarget(k, i, { cell: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), confirmed: false })} />
-                              <span className="truncate max-w-[200px]" style={{ color: 'var(--t2)' }} title={t.current}>{t.where || t.note || ''}{t.current ? ` · "${t.current.replace(/\s+/g, ' ').slice(0, 30)}"` : ''}</span>
-                              <button onClick={() => removeTarget(k, i)} title="Remove" style={{ color: 'var(--t2)' }}><X className="w-3 h-3" /></button>
-                            </div>
-                          ))}
-                          {f.parts && PART_ORDER.filter(p => f.parts![p]).map(p => (
-                            <div key={p} className="flex items-center gap-2">
-                              <input type="checkbox" checked={f.parts![p].confirmed} disabled={!f.parts![p].cell.trim()} onChange={e => patchPart(k, p, { confirmed: e.target.checked })} />
-                              <input className={`${input} w-20 font-mono uppercase`} style={inputStyle} value={f.parts![p].cell}
-                                onChange={e => patchPart(k, p, { cell: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), confirmed: false })} />
-                              <span style={{ color: 'var(--t2)' }}>{PART_LABEL[p]} box</span>
-                            </div>
-                          ))}
-                          <button className="underline" style={{ color: 'var(--t2)' }} onClick={() => addTarget(k)}>+ add cell</button>
-                        </>)}
-                        {!f.required && <label className="flex items-center gap-1.5" style={{ color: 'var(--t2)' }}>
-                          <input type="checkbox" checked={!!f.skipped} onChange={e => patchField(k, { skipped: e.target.checked })} /> Skip this field</label>}
-                      </td>
-                      <td className="py-2" style={{ color: 'var(--t2)' }}>{k === 'document_number' || k === 'document_description' ? 'MDL' : k === 'date' ? 'Date below' : 'Input below'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+      {/* 2. visual cell mapping */}
+      {analysis && file && (
+        <div ref={mapperRef} className="rounded-2xl p-5 space-y-3" style={card}>
+          <p className="text-sm font-bold" style={{ color: 'var(--t0)' }}>2 · Visual cell mapping</p>
+          <p className="text-xs" style={{ color: 'var(--t2)' }}>Press <b>Select Cell</b> beside a field, then click the cell on the template. Only confirmed cells are written; you can also type a cell address.</p>
+          <VisualCellMapper
+            file={file} sheet={analysis.sheet} sheets={analysis.sheets} onSheetChange={s => analyze(file, s)}
+            fields={analysis.fields} order={FIELD_ORDER} onChange={updateFields} table={analysis.table}
+            values={fieldValues} onReanalyse={reanalyse}
+            onPreview={() => { runPreview(); setTimeout(() => outputRef.current?.scrollIntoView({ behavior: 'smooth' }), 300); }}
+            previewBlocked={problems[0] || ''} previewing={previewing}
+            onContinue={() => documentsRef.current?.scrollIntoView({ behavior: 'smooth' })}
+            onIssues={setMappingIssues}
+          />
           {analysis.table && (
             <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--t1)' }}>
               <input type="checkbox" checked={clearHistory} onChange={e => { setClearHistory(e.target.checked); setPreview(null); }} />
@@ -346,7 +314,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
       )}
 
       {/* 3. documents */}
-      <div className="rounded-2xl p-5 space-y-3" style={card}>
+      <div ref={documentsRef} className="rounded-2xl p-5 space-y-3" style={card}>
         <p className="text-sm font-bold" style={{ color: 'var(--t0)' }}>3 · Documents from the MDL</p>
         {!mdlActive ? <Alert variant="warning">Upload this project's Master Document List in the section above to select documents.</Alert> : (<>
           <div className="relative">
@@ -392,7 +360,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
       </div>
 
       {/* 5. output + preview + generate */}
-      <div className="rounded-2xl p-5 space-y-4" style={card}>
+      <div ref={outputRef} className="rounded-2xl p-5 space-y-4" style={card}>
         <p className="text-sm font-bold" style={{ color: 'var(--t0)' }}>5 · Output</p>
         <div className="flex flex-wrap gap-4 text-xs" style={{ color: 'var(--t1)' }}>
           <label className="flex items-center gap-1.5"><input type="checkbox" checked={formats.xlsx} onChange={e => setFormats(f => ({ ...f, xlsx: e.target.checked }))} /> Excel (.xlsx)</label>
@@ -419,7 +387,10 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
         {done?.warnings?.map(w => <p key={w} className="text-xs flex gap-1.5" style={{ color: 'var(--gold)' }}><AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{w}</p>)}
         {preview && (
           <div className="space-y-2">
-            <p className="text-xs" style={{ color: 'var(--t2)' }}>Preview of {preview.doc} - the generated sheet, not an approximation.</p>
+            <div className="flex items-center gap-3">
+              <p className="text-xs flex-1" style={{ color: 'var(--t2)' }}>Preview of {preview.doc} - the generated sheet, not an approximation.</p>
+              <Button size="sm" variant="secondary" onClick={() => mapperRef.current?.scrollIntoView({ behavior: 'smooth' })}>Edit Mapping</Button>
+            </div>
             {preview.warnings.map(w => <p key={w} className="text-xs" style={{ color: 'var(--gold)' }}>{w}</p>)}
             <ModelPreview model={preview.model} />
           </div>

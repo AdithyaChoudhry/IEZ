@@ -44,7 +44,13 @@ def add_revised_tag(df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([df, df[col].rename("TAG NO")], axis=1)
 
 
-def read_iodb(uploaded_file, revised_tag: bool = True) -> tuple[pd.DataFrame | None, str | None]:
+# the pandas reader takes these texts for "no value"; with keep_na_text they stay what the IODB says
+NA_TEXT = ("NA", "N/A", "n/a")
+_OTHER_MISSING = ["", " ", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "NULL", "NaN",
+                  "None", "nan", "null"]
+
+
+def read_iodb(uploaded_file, revised_tag: bool = True, keep_na_text: bool = False) -> tuple[pd.DataFrame | None, str | None]:
     """
     The IODB table of an uploaded workbook (see _parse_iodb). A file already read is answered from server memory.
     """
@@ -55,11 +61,19 @@ def read_iodb(uploaded_file, revised_tag: bool = True) -> tuple[pd.DataFrame | N
     except Exception:
         data = None
     if not isinstance(data, bytes):                       # not a readable byte stream: read it directly
-        return _parse_iodb(uploaded_file, revised_tag)
-    return cached_table(f"iodb:{int(revised_tag)}", data, lambda: _parse_iodb(uploaded_file, revised_tag))
+        return _parse_iodb(uploaded_file, revised_tag, keep_na_text)
+    return cached_table(f"iodb:{int(revised_tag)}{int(keep_na_text)}", data,
+                        lambda: _parse_iodb(uploaded_file, revised_tag, keep_na_text))
 
 
-def _parse_iodb(uploaded_file, revised_tag: bool = True) -> tuple[pd.DataFrame | None, str | None]:
+def _rows_with_data(df: pd.DataFrame, keep_na_text: bool) -> pd.DataFrame:
+    """Empty rows removed - the same rows whether or not NA / N/A text is kept, so row numbers agree between the two reads."""
+    if keep_na_text:
+        return df[(df.notna() & ~df.isin(NA_TEXT)).any(axis=1)].reset_index(drop=True)
+    return df.dropna(how="all").reset_index(drop=True)
+
+
+def _parse_iodb(uploaded_file, revised_tag: bool = True, keep_na_text: bool = False) -> tuple[pd.DataFrame | None, str | None]:
     """
     Read the IODB Source Excel file.
     The IODB sheet uses row 1 as the header.
@@ -68,15 +82,16 @@ def _parse_iodb(uploaded_file, revised_tag: bool = True) -> tuple[pd.DataFrame |
         (DataFrame, None) on success
         (None, error_message) on failure
     """
+    na = {"keep_default_na": False, "na_values": _OTHER_MISSING} if keep_na_text else {}
     try:
         uploaded_file.seek(0)
         # First try a direct (case-sensitive) read for speed
         try:
             book = pd.ExcelFile(uploaded_file)
             headings = book.parse("IODB", header=0, nrows=0).columns
-            df = book.parse("IODB", header=0, dtype=code_dtypes(headings))
+            df = book.parse("IODB", header=0, dtype=code_dtypes(headings), **na)
             uploaded_file.seek(0)
-            df = df.dropna(how="all").reset_index(drop=True)
+            df = _rows_with_data(df, keep_na_text)
             return (add_revised_tag(df) if revised_tag else df), None
         except Exception:
             uploaded_file.seek(0)
@@ -143,9 +158,9 @@ def _parse_iodb(uploaded_file, revised_tag: bool = True) -> tuple[pd.DataFrame |
                     # if candidate has tag header, it's the best possible — stop early
                     if has_tag_cand:
                         break
-        df = xls.parse(match, header=header, dtype=code_dtypes(xls.parse(match, header=header, nrows=0).columns))
+        df = xls.parse(match, header=header, dtype=code_dtypes(xls.parse(match, header=header, nrows=0).columns), **na)
 
-        df = df.dropna(how="all").reset_index(drop=True)
+        df = _rows_with_data(df, keep_na_text)
         return (add_revised_tag(df) if revised_tag else df), None
     except Exception as e:
         return None, str(e)

@@ -15,6 +15,7 @@ import MultiSelect from '../ui/MultiSelect';
 import ColumnOrder, { keepOrder } from '../ui/ColumnOrder';
 import FileUploadCard from '../ui/FileUploadCard';
 import SharedIodbCard from '../ui/SharedIodb';
+import MissingDataReview from '../ui/MissingDataReview';
 import ListDefaultsNotice, { filterValueOf, type ListDefaults } from '../ui/ListDefaultsNotice';
 
 interface AnalyzeResponse {
@@ -39,6 +40,7 @@ export default function InstrumentListGenerator() {
   const [selectedColumns, setSelectedColumns] = useState<string[]>([]);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
   const [filterColumn, setFilterColumn] = useState<string>('');
+  const [tbaOps, setTbaOps] = useState<string[][]>([]);                          // Missing Data Review: columns per "Apply TBA"
 
   const [page, setPage] = useState(0);
   const PAGE_SIZE = 25;
@@ -53,6 +55,7 @@ export default function InstrumentListGenerator() {
     setAnalyzing(true);
     setError(null);
     setResult(null);
+    setTbaOps([]);
 
     const formData = new FormData();
     formData.append('file', iodbFile);
@@ -86,6 +89,7 @@ export default function InstrumentListGenerator() {
     if (coverTemplate) formData.append('cover_template_file', coverTemplate);
     formData.append('selected_columns', JSON.stringify(selectedColumns));
     formData.append('filters', JSON.stringify(filters));
+    formData.append('tba_columns', JSON.stringify([...new Set(tbaOps.flat())]));
 
     try {
       const response = await api.post<GenerateResponse>('/instrument-list/generate', formData, {
@@ -175,6 +179,7 @@ export default function InstrumentListGenerator() {
             setIodbFile(f);
             setAnalysis(null);
             setResult(null);
+            setTbaOps([]);
           }}
         >
           <Button onClick={handleAnalyze} disabled={!iodbFile} loading={analyzing} fullWidth className="mt-3 bg-blue-600 hover:bg-blue-700">
@@ -322,6 +327,18 @@ export default function InstrumentListGenerator() {
           </Card>
 
           <DeliverableCoverCard docType="instrument_list" customTemplate={coverTemplate} onCustomTemplate={(f) => { setCoverTemplate(f); setResult(null); }} />
+
+          <MissingDataReview
+            endpoint="/instrument-list/missing"
+            iodbFile={iodbFile!}
+            columns={previewColumns}
+            filters={filters}
+            operations={tbaOps}
+            onOperationsChange={(ops) => { setTbaOps(ops); setResult(null); }}
+            onGenerate={handleGenerate}
+            generating={generating}
+            generateLabel="Generate Document"
+          />
 
           {/* Generate */}
           <Button

@@ -26,6 +26,18 @@ class ListGenerateResponse(BaseModel):
     cover: Optional[Dict[str, Any]] = None
     # Standard I/O List document: IO_BASIS classes / review items, printed pages per section, warnings (see utils/io_list_builder.py)
     basis: Optional[Dict[str, Any]] = None
+    # blank cells written as TBA because the user asked for it in the Missing Data Review
+    tba_cells: int = 0
+
+
+class MissingReviewResponse(BaseModel):
+    """Blank cells of the output table (utils/list_missing.py)."""
+    total_records: int
+    selected_columns: List[str]
+    total_blank_cells: int
+    records_with_blanks: int
+    columns: List[Dict[str, Any]] = []      # {"name", "count", "records": positions in `records`} - only columns with blank cells
+    records: List[Dict[str, Any]] = []      # {"row": row of the list sheet, "tag", "loop", "signal", "io"} - only records with blank cells
 
 
 class BasisPreviewResponse(BaseModel):

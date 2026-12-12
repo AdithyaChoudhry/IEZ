@@ -92,7 +92,8 @@ def _check_sizes(order: list, sections: dict) -> tuple[list, list]:
 
 def build_io_list_document(df: pd.DataFrame, selected_columns: list, filters: Optional[dict] = None, output_mode: str = "WITHOUT_SUMMARY",
                            cover_bytes: Optional[bytes] = None, overrides: Optional[dict] = None, names: Optional[dict] = None,
-                           renderer: Callable = render_sections, location: Optional[str] = None):
+                           renderer: Callable = render_sections, location: Optional[str] = None, tba_columns: Optional[list] = None,
+                           written: Optional[pd.DataFrame] = None):
     """
     -> (final workbook bytes INCLUDING the cover sheet, file name, error, report). report["_pdf"] holds the combined PDF when every page
     count was confirmed; the caller removes it before returning the report to the client.
@@ -124,9 +125,11 @@ def build_io_list_document(df: pd.DataFrame, selected_columns: list, filters: Op
     apply_front_print_setup(wb)
 
     layout: dict = {}
-    out_bytes, filename, err = generate_io_list(df, selected_columns, filters=filters, template_wb=wb, output_mode=mode, layout_report=layout)
+    out_bytes, filename, err = generate_io_list(df, selected_columns, filters=filters, template_wb=wb, output_mode=mode, layout_report=layout,
+                                             tba_columns=tba_columns, written=written)
     if err or not out_bytes:
         return None, None, err or "I/O List generation failed.", report
+    report["tba_cells"] = layout.get("tba_cells", 0)
     if layout.get("font_pt") and layout["font_pt"] < 7:
         report["warnings"].append(f"{layout['columns']} columns on one A3 page width print at about {layout['font_pt']} pt: "
                                   "select fewer columns for larger text.")

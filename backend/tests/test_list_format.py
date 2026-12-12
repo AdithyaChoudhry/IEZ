@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from utils import deliverable_output as DO  # noqa: E402
 from utils.generators import generate_instrument_list, generate_io_list  # noqa: E402
 from utils.io_list_document import load_standard_template  # noqa: E402
-from utils.list_format import column_alignment, scale_note  # noqa: E402
+from utils.list_format import column_kind, scale_note  # noqa: E402
 
 LONG = "RAW EFFLUENT TRANSFER PUMP DISCHARGE HEADER FLOW MEASUREMENT UPSTREAM OF THE TERTIARY TREATMENT BLOCK"
 DF = pd.DataFrame({
@@ -67,13 +67,13 @@ def test_heading_is_bold_and_one_point_larger(ws):
 
 
 def test_alignment_and_wrapping(ws):
-    assert [ws.cell(2, c).alignment.horizontal for c in range(1, 6)] == ["center", "center", "left", "center", "left"]
-    assert all(c.alignment.wrap_text and c.alignment.vertical == "center" for row in ws.iter_rows() for c in row)
+    assert all(c.alignment.wrap_text and c.alignment.horizontal == "center" and c.alignment.vertical == "center" and not c.alignment.indent
+               for row in ws.iter_rows() for c in row)
 
 
 def test_widths_follow_the_content_and_long_text_gets_taller_rows(ws):
     w = [ws.column_dimensions[get_column_letter(c)].width for c in range(1, 6)]
-    assert w[0] < w[1] < w[2] <= 55
+    assert w[0] < w[1] < w[2] and 45 <= w[2] <= 65
     assert ws.row_dimensions[3].height > ws.row_dimensions[2].height >= 20      # row 3 holds the long description
 
 
@@ -88,10 +88,10 @@ def test_pdf_preparation_leaves_the_list_sheet_as_in_excel():
     assert kept["A1"].border.left.style == "thick" and kept.row_dimensions[2].height == sheet_of(data, "Sheet1").row_dimensions[2].height
 
 
-def test_alignment_of_columns_that_are_not_known_by_name():
-    assert column_alignment("VENDOR COLUMN", ["12.5", "7", "-"]) == "center"
-    assert column_alignment("VENDOR COLUMN", ["PUMP IS RUNNING IN AUTO"] * 3) == "left"
-    assert column_alignment("VENDOR COLUMN", ["MCC", "PLC"]) == "center"
+def test_kind_of_columns_that_are_not_known_by_name():
+    assert column_kind("VENDOR COLUMN", ["12.5", "7", "-"]) == "compact"
+    assert column_kind("VENDOR COLUMN", ["PUMP IS RUNNING IN AUTO"] * 3) == "text"
+    assert column_kind("VENDOR COLUMN", ["MCC", "PLC"]) == "compact"
 
 
 def test_a_very_small_print_size_is_reported():

@@ -15,6 +15,7 @@ import MultiSelect from '../ui/MultiSelect';
 import ColumnOrder, { keepOrder } from '../ui/ColumnOrder';
 import FileUploadCard from '../ui/FileUploadCard';
 import SharedIodbCard from '../ui/SharedIodb';
+import MissingDataReview from '../ui/MissingDataReview';
 import ListDefaultsNotice, { filterValueOf, type ListDefaults } from '../ui/ListDefaultsNotice';
 import OutputWorkbookOptions, { type OutputMode } from '../ui/OutputWorkbookOptions';
 import IoBasisReview from './iolist/IoBasisReview';
@@ -50,6 +51,7 @@ export default function IOListGenerator() {
   const [selectedColumns, setSelectedColumns] = useState<string[]>([]);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
   const [filterColumn, setFilterColumn] = useState<string>('');
+  const [tbaOps, setTbaOps] = useState<string[][]>([]);                          // Missing Data Review: columns per "Apply TBA"
   const [basisOverrides, setBasisOverrides] = useState<Record<string, string>>({});   // IO_BASIS review: chosen representative loops
   const [basisNames, setBasisNames] = useState<Record<string, string>>({});           // IO_BASIS review: edited equipment wording
 
@@ -74,6 +76,7 @@ export default function IOListGenerator() {
     setAnalyzing(true);
     setError(null);
     setResult(null);
+    setTbaOps([]);
 
     const formData = new FormData();
     formData.append('file', iodbFile);
@@ -107,6 +110,7 @@ export default function IOListGenerator() {
     if (coverTemplate) formData.append('cover_template_file', coverTemplate);
     formData.append('selected_columns', JSON.stringify(selectedColumns));
     formData.append('filters', JSON.stringify(filters));
+    formData.append('tba_columns', JSON.stringify([...new Set(tbaOps.flat())]));
     formData.append('output_mode', ioListOutputMode);
     formData.append('basis_overrides', JSON.stringify(basisOverrides));
     formData.append('basis_names', JSON.stringify(basisNames));
@@ -199,6 +203,7 @@ export default function IOListGenerator() {
             setIodbFile(f);
             setAnalysis(null);
             setResult(null);
+            setTbaOps([]);
             setBasisOverrides({});
             setBasisNames({});
           }}
@@ -377,6 +382,19 @@ export default function IOListGenerator() {
               />
             </Card>
           )}
+
+          <MissingDataReview
+            endpoint="/io-list/missing"
+            iodbFile={iodbFile!}
+            columns={previewColumns}
+            filters={filters}
+            operations={tbaOps}
+            onOperationsChange={(ops) => { setTbaOps(ops); setResult(null); }}
+            showSignal
+            onGenerate={handleGenerate}
+            generating={generating}
+            generateLabel="Generate Document"
+          />
 
           {/* Generate */}
           <Button

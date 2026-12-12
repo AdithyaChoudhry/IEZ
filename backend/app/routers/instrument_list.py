@@ -13,7 +13,8 @@ from ..offload import off_main_loop
 from ..deps import get_current_user
 from ..auth.models import User
 from ..services.document_registry import register_safe
-from ..models.list_generator import ListAnalyzeResponse, ListGenerateResponse
+from ..models.list_generator import ListAnalyzeResponse, ListGenerateResponse, MissingReviewResponse
+from ..services.list_review import missing_review_endpoint, parse_tba as _tba
 
 # Import existing business logic
 import sys
@@ -23,6 +24,7 @@ from utils.list_format import scale_note
 
 
 router = APIRouter(prefix="/instrument-list", tags=["Instrument List"])
+router.post("/missing", response_model=MissingReviewResponse)(missing_review_endpoint)
 
 instrument_list_cache: dict = {}
 
@@ -51,8 +53,10 @@ async def generate_instrument_list(
     filters: str = Form("{}"),  # JSON object of {column: [values]}
     project_id: Optional[str] = Form(None),  # optional: register output in the project document registry
     cover_template_file: Optional[UploadFile] = File(None),  # optional custom cover sheet template (default: iEZ cover sheet)
+    tba_columns: str = Form("[]"),  # JSON array of output columns whose blank cells are written as TBA
     current_user: User = Depends(get_current_user),
 ):
+    tba = _tba(tba_columns)
     try:
         columns_list = json.loads(selected_columns)
         if not columns_list:
@@ -85,9 +89,12 @@ async def generate_instrument_list(
         filters=filters_dict if filters_dict else None,
         template_file=template_buffer,
         layout_report=layout,
+        tba_columns=tba,
     )
 
     reg_params = {"selected_columns": columns_list, "filters": filters_dict}
+    if tba:
+        reg_params["tba_columns"] = tba
     if err:
         register_safe("failure", project_id=project_id, module="instrument_list", user=current_user.username,
                       error=err, source_bytes=iodb_bytes, source_filename=iodb_file.filename or "IODB.xlsx",
@@ -113,7 +120,7 @@ async def generate_instrument_list(
 
     message = " ".join(filter(None, ["Instrument List generated successfully", scale_note(layout)]))
     return ListGenerateResponse(filename=filename, message=message,
-                                 registry=registry, cover=cover)
+                                 registry=registry, cover=cover, tba_cells=layout.get("tba_cells", 0))
 
 
 @router.get("/download")

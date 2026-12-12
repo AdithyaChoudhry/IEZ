@@ -14,7 +14,8 @@ from ..deps import get_current_user
 from ..auth.models import User
 from ..services.document_registry import register_safe
 from ..models.list_generator import (ListAnalyzeResponse, ListGenerateResponse, CompositionResponse, CompositionSheet,
-                                     BasisPreviewResponse)
+                                     BasisPreviewResponse, MissingReviewResponse)
+from ..services.list_review import missing_review_endpoint, parse_tba as _tba
 from ..services import io_list_cover
 
 # Import existing business logic
@@ -23,6 +24,7 @@ sys.path.insert(0, '/app')
 from utils.template_processor import analyze_iodb_for_list, process_io_list
 from utils import workbook_assembly as wa
 from utils.file_handler import read_iodb
+from utils.list_missing import read_list_iodb
 from utils.io_list_basis import build_basis
 from utils.io_list_builder import build_io_list_document
 from utils.io_list_pagination import combine, render_sections, visible_sheets
@@ -36,6 +38,7 @@ STANDARD_TEMPLATE_NAME = "IO_List_Standard_Template.xlsx"
 
 
 router = APIRouter(prefix="/io-list", tags=["I/O List"])
+router.post("/missing", response_model=MissingReviewResponse)(missing_review_endpoint)
 
 io_list_cache: dict = {}
 
@@ -142,8 +145,10 @@ async def generate_io_list(
     basis_overrides: str = Form("{}"),            # {class key: representative loop number} chosen in the IO_BASIS review
     basis_names: str = Form("{}"),                # {class key: EQUIPMENT wording} edited in the IO_BASIS review
     location: str = Form(""),                     # document LOCATION for the headers, used when the linked cover sheet states none
+    tba_columns: str = Form("[]"),                # JSON array of output columns whose blank cells are written as TBA
     current_user: User = Depends(get_current_user),
 ):
+    tba = _tba(tba_columns)
     try:
         output_mode = wa.normalize_mode(output_mode)
     except ValueError as e:
@@ -176,7 +181,7 @@ async def generate_io_list(
     from .deliverables import finalize, _pdf_slot
     if standard:
         template_bytes = STANDARD_TEMPLATE.read_bytes()
-        df, rerr = read_iodb(io.BytesIO(iodb_bytes))
+        df, written, rerr = await run_in_threadpool(read_list_iodb, io.BytesIO(iodb_bytes))
         if rerr:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to read IODB: {rerr}")
         # one consistent snapshot of the linked cover sheet for the whole request (headers, revision history and the inserted cover)
@@ -185,7 +190,7 @@ async def generate_io_list(
         renderer = partial(render_sections, lock=_pdf_slot)
         out_bytes, filename, err, basis_report = await run_in_threadpool(partial(
             build_io_list_document, df, columns_list, filters_dict if filters_dict else None, output_mode, snapshot["cover"],
-            overrides, names, renderer=renderer, location=location))
+            overrides, names, renderer=renderer, location=location, tba_columns=tba, written=written))
     else:
         template_bytes = await template_file.read()
         template_buffer = io.BytesIO(template_bytes)
@@ -196,12 +201,16 @@ async def generate_io_list(
             template_file=template_buffer,
             output_mode=output_mode,
             layout_report=layout,
+            tba_columns=tba,
         )
 
     reg_params = {"selected_columns": columns_list, "filters": filters_dict, "output_mode": output_mode}
     if standard:
         reg_params.update(standard_template=True, location=location, basis_overrides=_json(basis_overrides, "basis_overrides"),
                           basis_names=_json(basis_names, "basis_names"))
+    if tba:
+        reg_params["tba_columns"] = tba
+    tba_cells = (basis_report or {}).get("tba_cells", 0) if standard else layout.get("tba_cells", 0)
     if err:
         register_safe("failure", project_id=project_id, module="io_list", user=current_user.username,
                       error=err, source_bytes=iodb_bytes, source_filename=iodb_file.filename or "IODB.xlsx",
@@ -243,7 +252,8 @@ async def generate_io_list(
     # the standard document reports a very small print size among its warnings; with an uploaded template it is added to the message
     message = " ".join(filter(None, ["I/O List generated successfully", "" if standard else scale_note(layout)]))
     return ListGenerateResponse(filename=filename, message=message,
-                                 registry=registry, output_mode=output_mode, sheets=planned, cover=cover, basis=basis_report)
+                                 registry=registry, output_mode=output_mode, sheets=planned, cover=cover, basis=basis_report,
+                                 tba_cells=tba_cells)
 
 
 @router.get("/download")

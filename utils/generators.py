@@ -22,6 +22,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from utils.file_handler import workbook_to_bytes, dataframe_to_bytes, revised_tag_column
 from utils.fast_style import apply as fast_style
 from utils.list_format import format_list_sheet
+from utils.list_missing import fill_tba, restore_na_text
 from utils.iodb_headers import is_r4, key as header_key
 
 # Shared cell style applied to all output cells in list generators
@@ -57,12 +58,29 @@ def _apply_column_filters(df: pd.DataFrame, filters: dict | None) -> pd.DataFram
     return df
 
 
+def prepare_list_rows(df: pd.DataFrame, selected_columns: list, filters: dict | None, written: pd.DataFrame | None = None):
+    """
+    The rows and columns of an Instrument List / I/O List, used by the generators and by the Missing Data Review alike.
+    -> (filtered IODB rows with all columns, the output table, error). Both keep the IODB's row index.
+    """
+    available = [c for c in dict.fromkeys(selected_columns) if c in df.columns]
+    if not available:
+        return None, None, "None of the selected columns were found in the IODB file."
+    filtered = _apply_column_filters(df, filters)
+    result = restore_na_text(filtered[available].copy(), written)
+    if result.empty:
+        return None, None, "No rows remain after applying filters."
+    return filtered, result, None
+
+
 def generate_instrument_list(
     df: pd.DataFrame,
     selected_columns: list[str],
     filters: dict | None = None,
     template_wb: openpyxl.Workbook | None = None,
     layout_report: dict | None = None,
+    tba_columns: list[str] | None = None,
+    written: pd.DataFrame | None = None,
 ) -> tuple[bytes | None, str | None, str | None]:
     """
     Extract selected columns from the IODB DataFrame and produce a formatted Excel file.
@@ -72,12 +90,15 @@ def generate_instrument_list(
     named 'Instrument List' at the end of the template workbook.
     """
     try:
-        available = [c for c in selected_columns if c in df.columns]
-        if not available:
-            return None, None, "None of the selected columns were found in the IODB file."
-        result = _apply_column_filters(df, filters)[available].copy()
-        if result.empty:
-            return None, None, "No rows remain after applying filters."
+        _, result, err = prepare_list_rows(df, selected_columns, filters, written)
+        if err:
+            return None, None, err
+        result, filled, err = fill_tba(result, tba_columns, selected_columns)
+        if err:
+            return None, None, err
+        if layout_report is not None:
+            layout_report["tba_cells"] = filled
+
         def _format(ws):
             figures = format_list_sheet(ws, rows=len(result) + 1, cols=len(result.columns))
             if layout_report is not None:
@@ -104,6 +125,8 @@ def generate_io_list(
     template_wb: openpyxl.Workbook | None = None,
     output_mode: str = "WITHOUT_SUMMARY",
     layout_report: dict | None = None,
+    tba_columns: list[str] | None = None,
+    written: pd.DataFrame | None = None,
 ) -> tuple[bytes | None, str | None, str | None]:
     """
     Same logic as Instrument List but outputs IO_List.xlsx. The appended 'IO List' sheet is set up to print on A3 landscape, all
@@ -119,13 +142,14 @@ def generate_io_list(
     from utils.workbook_assembly import WITH_SUMMARY, IO_SUMMARY_SHEET, normalize_mode, drop_sheet
     try:
         mode = normalize_mode(output_mode)
-        available = [c for c in selected_columns if c in df.columns]
-        if not available:
-            return None, None, "None of the selected columns were found in the IODB file."
-        filtered = _apply_column_filters(df, filters)
-        result = filtered[available].copy()
-        if result.empty:
-            return None, None, "No rows remain after applying filters."
+        filtered, result, err = prepare_list_rows(df, selected_columns, filters, written)
+        if err:
+            return None, None, err
+        result, filled, err = fill_tba(result, tba_columns, selected_columns)      # output values only: `filtered` stays as read
+        if err:
+            return None, None, err
+        if layout_report is not None:
+            layout_report["tba_cells"] = filled
 
         def _format(ws):
             figures = format_list_sheet(ws, rows=len(result) + 1, cols=len(result.columns))

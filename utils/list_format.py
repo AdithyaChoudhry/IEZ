@@ -1,7 +1,7 @@
 """
 list_format.py - presentation of the generated data worksheet of the Instrument List and I/O List generators (and of nothing else).
 
-    format_list_sheet(ws, rows, cols)   column widths and row heights from the contents, alignment by column, thin grid on the data,
+    format_list_sheet(ws, rows, cols)   column widths and row heights from the contents, every cell centred both ways, thin grid on the data,
                                         thick borders and a one-point-larger bold font on the heading row, A3 landscape print setup
                                         with the heading row repeated on every page.  -> {"columns", "rows", "scale", "font_pt"}
     scale_note(figures)                 a sentence for the user when the selected columns print very small, else ""
@@ -35,11 +35,16 @@ _BOLD = [int(v) for v in (
 
 _PT_PER_UNIT = 5.25               # one unit of Excel column width, in points (default workbook font)
 _PAD = 6.0                        # space between the text and the two cell borders, in points
-_INDENT = 7.0                     # extra room of left-aligned text, which is set one indent in from the border
 _FILL = 0.98                      # share of the free width a line may use before it is counted as wrapped
 _COMPACT = (8.5, 28.0)            # minimum / maximum column width (Excel units) of codes, numbers and classification columns
 _TEXT = (15.0, 52.0)              # ... of descriptive columns
 _MAX_WORD = 34.0                  # an unbroken code (tag, line number) may widen a column up to this
+# columns that are given a guaranteed width of their own (minimum, maximum): the minimum is not reduced to fit the page
+_WIDE = ((re.compile(r"EQUIPMENT DESCRIPTION"), 45.0, 65.0),
+         (re.compile(r"SIGNAL DESCRIPTION"), 32.0, 52.0),
+         (re.compile(r"SERVICE"), 28.0, 52.0),
+         (re.compile(r"INSTRUMENT TYPE"), 31.0, 45.0),
+         (re.compile(r"REMARK"), 26.0, 45.0))
 _MARGINS = PageMargins(left=0.25, right=0.25, top=0.4, bottom=0.4, header=0.2, footer=0.2)
 _PRINTABLE_PT = 1190.5 - 2 * 18.0                 # A3 landscape width inside the side margins
 _COMFORT_SCALE = 0.82             # widths are balanced to print at about this scale when the columns allow it
@@ -52,9 +57,9 @@ _THICK = Side(style="thick", color="000000")
 _GRID = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 _HEAD_BORDER = Border(left=_THICK, right=_THICK, top=_THICK, bottom=_THICK)
 
-# alignment is decided by the column heading first, then by what the column holds
-_LEFT_HEADS = re.compile(r"DESCRIPTION|REMARK|COMMENT|NOTE|DETAIL|SERVICE|(INSTRUMENT|EQUIPMENT) (TYPE|NAME)|MEASURING TYPE")
-_CENTRE_HEADS = re.compile(r"^S[. ]*NO|^SL|^SI[. ]|\bTAG\b|LOOP|P ?& ?ID|\bNO\b|NO\.|NUMBER|\bREV\b|SIGNAL I/?O|I/O TYPE|CLASSIFICATION|"
+# how wide a column may grow is decided by its heading first, then by what it holds (every cell is centred)
+_TEXT_HEADS = re.compile(r"DESCRIPTION|REMARK|COMMENT|NOTE|DETAIL|SERVICE|(INSTRUMENT|EQUIPMENT) (TYPE|NAME)|MEASURING TYPE")
+_COMPACT_HEADS = re.compile(r"^S[. ]*NO|^SL|^SI[. ]|\bTAG\b|LOOP|P ?& ?ID|\bNO\b|NO\.|NUMBER|\bREV\b|SIGNAL I/?O|I/O TYPE|CLASSIFICATION|"
                            r"\bAREA\b|LOCATION|SCOPE|SYSTEM|HART|SUPPLY|RANGE|UNIT|UOM|SET ?POINT|SIZE|QTY|MOC|\bLINE\b|WIRE|IS/NIS|LOAD|"
                            r"STATUS|PACKAGE|CODE|CABLE|GLAND|JUNCTION")
 
@@ -98,51 +103,58 @@ def _lines(text: str, avail: float, size: float, bold: bool) -> int:
     return total
 
 
-def column_alignment(heading: str, values: list[str]) -> str:
-    """'left' for descriptive text, 'center' for identifiers, classifications and numbers."""
-    head = re.sub(r"\s+", " ", heading or "").strip().upper()
-    if _LEFT_HEADS.search(head):
-        return "left"
-    if _CENTRE_HEADS.search(head):
-        return "center"
+def _head(heading: str) -> str:
+    return re.sub(r"\s+", " ", heading or "").strip().upper()
+
+
+def column_kind(heading: str, values: list[str]) -> str:
+    """'text' for descriptive columns, 'compact' for identifiers, classifications and numbers."""
+    head = _head(heading)
+    if _TEXT_HEADS.search(head):
+        return "text"
+    if _COMPACT_HEADS.search(head):
+        return "compact"
     filled = [v.strip() for v in values if v.strip() and v.strip() != "-"]
     if not filled:
-        return "center"
+        return "compact"
     numeric = sum(1 for v in filled if re.fullmatch(r"[-+<>]?[\d.,\s]+(\s*(-|to)\s*[-+]?[\d.,]+)?\s*%?", v))
     if numeric >= 0.8 * len(filled):
-        return "center"
+        return "compact"
     lengths = sorted(len(v) for v in filled)
     wordy = sum(1 for v in filled if len(v.split()) >= 3)
-    return "left" if lengths[int(0.9 * (len(lengths) - 1))] > 24 or wordy >= 0.5 * len(filled) else "center"
+    return "text" if lengths[int(0.9 * (len(lengths) - 1))] > 24 or wordy >= 0.5 * len(filled) else "compact"
 
 
 def _percentile(ordered: list[float], q: float) -> float:
     return ordered[int(q * (len(ordered) - 1))] if ordered else 0.0
 
 
-def column_widths(headings: list[str], columns: list[list[str]], aligns: list[str], size: float) -> list[float]:
+def column_widths(headings: list[str], columns: list[list[str]], kinds: list[str], size: float) -> list[float]:
     """
     Excel column widths. For every column: wide enough for the longest heading word and for (nearly) every unbroken word of the data;
     wanted width = what 90 % of its values need on one line, so that one unusually long value wraps instead of widening the column.
-    Compact and descriptive columns have their own minimum and maximum; a column with no data is only as wide as its heading needs. When the wanted widths are too wide for a readable A3 page the
-    extra above each column's minimum is reduced in proportion, and the text wraps.
+    Compact and descriptive columns have their own minimum and maximum; a column with no data is only as wide as its heading needs.
+    Equipment / signal description, service, instrument type and remarks (_WIDE) have larger ones. When the wanted widths are too wide for a
+    readable A3 page the extra above each column's minimum is reduced in proportion, and the text wraps.
     """
     least, wanted = [], []
-    for head, values, align in zip(headings, columns, aligns):
-        lo, hi = _TEXT if align == "left" else _COMPACT
+    for head, values, kind in zip(headings, columns, kinds):
+        lo, hi = _TEXT if kind == "text" else _COMPACT
+        wide = next(((a, b) for rx, a, b in _WIDE if rx.search(_head(head))), None)
+        if wide:
+            lo, hi = wide
         distinct = set(values)
         sizes = {v: _width(v, size, False) for v in distinct}
         longest = {v: max((_width(w, size, False) for w in v.split()), default=0.0) for v in distinct}
         head_word = max((_width(w, size + 1, True) for w in _words(head) if not w.isspace()), default=0.0)
-        identifier = bool(_IDENTIFIER.search(re.sub(r"\s+", " ", head).upper()))
+        identifier = bool(_IDENTIFIER.search(_head(head)))
         word = _percentile(sorted(longest[v] for v in values if v), 1.0 if identifier else 0.98)
         english = {w for v in distinct for w in re.split(r"[\s\-/(),.]+", v) if w.isalpha() and 8 <= len(w) <= 18}
         word = max([word] + [_width(w, size, False) for w in english])          # an ordinary word is never split in two
         full = _percentile(sorted(sizes[v] for v in values if v), 0.90)
-        pad = _PAD + (_INDENT if align == "left" else 0)
-        units = lambda pt: (pt / _FILL + pad) / _PT_PER_UNIT
-        floor = max(lo if align != "left" else _COMPACT[0], units(head_word + _HEAD_AIR), min(_MAX_WORD, units(word)))
-        if align == "left" and any(v.strip() for v in distinct):
+        units = lambda pt: (pt / _FILL + _PAD) / _PT_PER_UNIT
+        floor = max(_COMPACT[0], units(head_word + _HEAD_AIR), min(_MAX_WORD, units(word)))
+        if (kind == "text" or wide) and any(v.strip() for v in distinct):
             floor = max(floor, lo)
         want = max(floor, min(hi, units(full)))
         least.append(floor)
@@ -163,19 +175,17 @@ def format_list_sheet(ws, rows: int | None = None, cols: int | None = None, head
     sample = ws.cell(min(header_row + 1, rows), 1).font
     size = float(sample.sz or 11)
 
-    aligns = [column_alignment(h, v) for h, v in zip(heads, data)]
-    widths = column_widths(heads, data, aligns, size)
+    kinds = [column_kind(h, v) for h, v in zip(heads, data)]
+    widths = column_widths(heads, data, kinds, size)
     for c, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(c)].width = w
-    avail = [max(8.0, w * _PT_PER_UNIT - _PAD - (_INDENT if a == "left" else 0)) for w, a in zip(widths, aligns)]
+    avail = [max(8.0, w * _PT_PER_UNIT - _PAD) for w in widths]
 
     head_font = copy(sample)
     head_font.sz, head_font.b = size + 1, True
     body_font = copy(sample)
     body_font.b = False
     centre = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    left = Alignment(horizontal="left", vertical="center", wrap_text=True, indent=1)
-    column_align = [left if a == "left" else centre for a in aligns]
 
     # heading row: two points of extra air above and below
     n = max(_lines(h, (a - _HEAD_AIR) * _FILL, size + 1, True) for h, a in zip(heads, avail))
@@ -187,7 +197,7 @@ def format_list_sheet(ws, rows: int | None = None, cols: int | None = None, head
         n = max(_lines(data[c][i], avail[c] * _FILL, size, False) for c in range(cols))
         ws.row_dimensions[r].height = min(409.0, round(max(least, n * line + 6), 1))
         for c in range(1, cols + 1):
-            apply_style(ws.cell(r, c), font=body_font, alignment=column_align[c - 1], border=_GRID)
+            apply_style(ws.cell(r, c), font=body_font, alignment=centre, border=_GRID)
 
     page_setup(ws, "A3", "landscape", 0, area=f"A1:{get_column_letter(cols)}{rows}", titles=f"{header_row}:{header_row}",
                margins=copy(_MARGINS))

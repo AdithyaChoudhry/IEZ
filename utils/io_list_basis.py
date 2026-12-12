@@ -86,6 +86,7 @@ class BasisClass:
     configs: list = field(default_factory=list)       # the available configurations (most frequent first)
     notes: list = field(default_factory=list)
     candidates: list = field(default_factory=list)    # loop numbers an engineer may choose instead
+    members: list = field(default_factory=list)       # the IODB records of this class (every I/O type) - for the signal preview only
 
 
 @dataclass
@@ -95,11 +96,15 @@ class BasisResult:
     stats: dict = field(default_factory=dict)
     error: str = ""
 
-    def review_rows(self) -> list[dict]:
-        return [{"key": c.key, "category": c.category, "type": c.type_label, "equipment": c.equipment, "loops": c.loops,
+    def review_rows(self, with_preview: bool = False) -> list[dict]:
+        rows = [{"key": c.key, "category": c.category, "type": c.type_label, "equipment": c.equipment, "loops": c.loops,
                  "representative": c.representative, "status": c.status, "candidates": c.candidates,
                  "configs": [{"count": len(k.loops), "loops": k.loops[:6], "signals": k.signals} for k in c.configs[:6]],
                  "notes": c.notes} for c in self.classes]
+        if with_preview:                                  # the review step only: every loop's signals
+            for row, c in zip(rows, self.classes):
+                row["preview"] = signal_preview(c.members, by_tag=c.category == "instrument")
+        return rows
 
 
 def _canon_type(raw: str) -> str:
@@ -125,6 +130,37 @@ def _io_class(v: Any) -> str:
     if any(w in _up(v) for w in _NON_HARDWIRED):
         return "SOFT"
     return "UNKNOWN"
+
+
+def signal_preview(members: list, by_tag: bool = False) -> dict:
+    """
+    The actual signals of one class, loop by loop, for the read-only preview of the review step. Nothing is merged or renamed.
+
+    loops        [[loop, index into sets]] - every loop (instruments without a loop number: by tag) with a hardwired signal
+    sets         the distinct signal lists, IODB order: {composition, signals: [[I/O, description]] (what IO_BASIS is derived from),
+                 others: [[I/O as written, description]] (SOFT / unclassified / no I/O type - never part of IO_BASIS)}
+    compositions number of loops per hardwired composition, most frequent first (the same comparison as the IO_BASIS configurations)
+    """
+    by: "OrderedDict[str, list]" = OrderedDict()
+    for n, r in enumerate(members, 1):
+        unit = r["loop"] or (by_tag and (f"Tag {r['tag']}" if r["tag"] else f"Record {n} (no loop or tag)"))
+        if unit:
+            by.setdefault(unit, []).append(r)
+    units, comps = [], Counter()
+    for unit, rs in by.items():
+        hard = tuple((r["io"], "" if _empty(r["desc"]) else r["desc"]) for r in rs if r["io"] in IO_ORDER)
+        if not hard:
+            continue
+        other = tuple(("" if _empty(r["io_raw"]) else r["io_raw"], "" if _empty(r["desc"]) else r["desc"]) for r in rs if r["io"] not in IO_ORDER)
+        comp = tuple(sorted(Counter((io, d.upper()) for io, d in hard).items()))
+        comps[comp] += 1
+        units.append((unit, comp, hard, other))
+    order = {comp: i for i, (comp, _) in enumerate(sorted(comps.items(), key=lambda x: -x[1]))}      # stable: ties keep IODB order
+    sets: "OrderedDict[tuple, int]" = OrderedDict()
+    loops = [[unit, sets.setdefault((order[comp], hard, other), len(sets))] for unit, comp, hard, other in units]
+    return {"loops": loops,
+            "sets": [{"composition": i, "signals": [list(x) for x in hard], "others": [list(x) for x in other]} for i, hard, other in sets],
+            "compositions": [comps[comp] for comp in order]}
 
 
 def build_basis(df: pd.DataFrame, overrides: Optional[dict] = None, names: Optional[dict] = None) -> BasisResult:
@@ -180,8 +216,13 @@ def build_basis(df: pd.DataFrame, overrides: Optional[dict] = None, names: Optio
     inst_recs: "OrderedDict[str, list]" = OrderedDict()
     missing = {"loop": [], "ltype": [], "io": [], "desc": [], "inst": []}
     soft, unknown, nosig = [], [], 0
+    members: dict = {}                                              # the same class grouping, all I/O types, for the signal preview
     for r in recs:
         k = kind(r)
+        if k == "instrument" and r["inst"]:
+            members.setdefault(("instrument", r["inst"].upper()), []).append(r)
+        elif k in ("motor", "valve", "other"):
+            members.setdefault((k, r["ltype"], "" if r["ltype"] else r["inst"].upper()), []).append(r)
         if r["io"] == "SOFT":
             soft.append(r)
             continue
@@ -256,7 +297,7 @@ def build_basis(df: pd.DataFrame, overrides: Optional[dict] = None, names: Optio
             type_label = _canon_type(lt) if (lt and _VALVE_TYPE.match(lt) or lt and _MOTOR_TYPE.match(lt)) else "-"
             default = lt if lt and not (_VALVE_TYPE.match(lt) or _MOTOR_TYPE.match(lt)) else (types.most_common(1)[0][0] if types else lt)
         equip = names.get(key) or default
-        classes.append(BasisClass(key=key, category=k, type_label=type_label, equipment=equip, equipment_default=default, loops=len(by_loop),
+        classes.append(BasisClass(key=key, members=members.get((k, lt, valve_name), []), category=k, type_label=type_label, equipment=equip, equipment_default=default, loops=len(by_loop),
                                   representative=rep, rows=_group_rows(sig_list), status=status, configs=ordered, notes=notes,
                                   candidates=list(by_loop)))
         if status != "Consistent":
@@ -284,7 +325,7 @@ def build_basis(df: pd.DataFrame, overrides: Optional[dict] = None, names: Optio
             status = "Review Required"
             notes.append("Several I/O classifications (" + ", ".join(i for i in IO_ORDER if i in ios) + ") - all are kept; please review.")
         equip = names.get(key) or shown
-        classes.append(BasisClass(key=key, category="instrument", type_label="-", equipment=equip, equipment_default=shown, loops=len(rs),
+        classes.append(BasisClass(key=key, members=members.get(("instrument", name_up), []), category="instrument", type_label="-", equipment=equip, equipment_default=shown, loops=len(rs),
                                   representative="", rows=rows, status=status, notes=notes))
         if status != "Consistent":
             issue("review", "Same Instrument Type, different configurations" if len(ios) > 1 else "Output on a field instrument",

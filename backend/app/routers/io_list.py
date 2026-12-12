@@ -111,7 +111,7 @@ async def preview_io_basis(
     flt = _json(filters, "filters")
     res = await run_in_threadpool(lambda: build_basis(_apply_column_filters(df, flt or None), _json(basis_overrides, "basis_overrides"),
                                                       _json(basis_names, "basis_names")))
-    return BasisPreviewResponse(classes=res.review_rows(), issues=res.issues, stats=res.stats, error=res.error)
+    return BasisPreviewResponse(classes=res.review_rows(with_preview=True), issues=res.issues, stats=res.stats, error=res.error)
 
 
 def _standard_pdf(workbook: bytes) -> bytes:

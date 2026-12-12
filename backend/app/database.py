@@ -139,6 +139,7 @@ def init_db():
     )
     from .models.mdl import ProjectMDL, MDLRecord  # noqa: F401
     from .models.deliverable_cover import DeliverableCover  # noqa: F401
+    from .models.cover_mapping import CoverMappingConfig  # noqa: F401
     from .models.loop_test import LoopTestTemplate  # noqa: F401
     from .models.validation_profile import ValidationProfile, ValidationProfileVersion  # noqa: F401
     from .models.process_db import (  # noqa: F401

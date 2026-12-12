@@ -20,6 +20,7 @@ from typing import Optional
 import openpyxl
 from openpyxl.utils import get_column_letter
 
+from .coversheet_excel_fill import formula_text
 from .coversheet_render import RenderError, _used_range, render_pdf, sheet_model
 from .coversheet_template_analyzer import TemplateError, Sheet, pick_sheet
 
@@ -59,9 +60,10 @@ def template_view(data: bytes, sheet: Optional[str] = None) -> dict:
             if v is None or str(v).strip() == "":
                 continue
             ref = f"{get_column_letter(c)}{r}"
-            if isinstance(v, str) and v.startswith("="):
+            formula = formula_text(v)
+            if formula:
                 formulas.append(ref)
-            texts[ref] = str(v)[:200]
+            texts[ref] = (formula or str(v))[:200]
     shape = json.dumps([ws.title, merges, sorted(texts)], separators=(",", ":"))
     return {
         "sheet": ws.title,

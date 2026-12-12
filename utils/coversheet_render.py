@@ -13,6 +13,7 @@ import colorsys
 import datetime as _dt
 import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -115,6 +116,20 @@ def _display(v, fmt: str) -> str:
     return str(v)
 
 
+_PLAIN_REF = re.compile(r"=\$?([A-Z]{1,3})\$?([1-9]\d*)")
+
+
+def _follow(ws, formula: str, fallback):
+    """A formula that only repeats another cell (=A23) shows that cell as it is now, not the template's saved result."""
+    value = formula
+    for _ in range(5):
+        hit = _PLAIN_REF.fullmatch(value) if isinstance(value, str) else None
+        if not hit:
+            return fallback if isinstance(value, str) and value.startswith("=") else ("" if value is None else value)
+        value = ws[hit.group(1) + hit.group(2)].value
+    return fallback
+
+
 def sheet_model(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[bytes] = None,
                 bounds: Optional[tuple] = None) -> dict:
     """Layout model of one sheet in pixel units (96 dpi). `fallback_bytes` supplies cached formula results.
@@ -159,8 +174,10 @@ def sheet_model(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[byt
         for c in range(c1, c2 + 1):
             cl = ws.cell(r, c)
             val = cl.value
-            if isinstance(val, str) and val.startswith("="):
+            if not isinstance(val, (str, int, float, _dt.date, type(None))):          # array / data-table formula
                 val = cached.get(cl.coordinate, "")
+            elif isinstance(val, str) and val.startswith("=") and cl.data_type != "s":
+                val = _follow(ws, val, cached.get(cl.coordinate, ""))
             b = cl.border
             fill = cl.fill.fgColor if cl.fill and cl.fill.fill_type == "solid" else None
             sides = {}
@@ -362,27 +379,30 @@ def soffice_path() -> Optional[str]:
          if os.path.exists(p)), None)
 
 
-def render_pdf_libreoffice(xlsx_bytes: bytes, sheet_name: str, timeout: int = 90) -> bytes:
+def render_pdf_libreoffice(xlsx_bytes: bytes, sheet_name: str, timeout: int = 90, more: tuple = ()) -> bytes:
+    """`sheet_name`, followed by the sheets in `more`, each on one A4 page."""
     exe = soffice_path()
     if not exe:
         raise RenderError("LibreOffice is not installed.")
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    printed = [sheet_name, *more]
     for ws in wb.worksheets:
-        if ws.title != sheet_name:
+        if ws.title not in printed:
             ws.sheet_state = "hidden"
-    ws = wb[sheet_name]
-    wb.active = wb.worksheets.index(ws)
-    ws.page_setup.paperSize = 9                       # A4
-    ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 1
-    ws.sheet_properties.pageSetUpPr = openpyxl.worksheet.properties.PageSetupProperties(fitToPage=True)
+    for name in printed:
+        ws = wb[name]
+        ws.page_setup.paperSize = 9                   # A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
+        ws.sheet_properties.pageSetUpPr = openpyxl.worksheet.properties.PageSetupProperties(fitToPage=True)
+    wb.active = wb.worksheets.index(wb[sheet_name])
     with tempfile.TemporaryDirectory(prefix="iez_cs_") as tmp:
         src = os.path.join(tmp, "coversheet.xlsx")
         from .workbook_assembly import restore_template_fidelity
         buf = io.BytesIO()
         wb.save(buf)
         with open(src, "wb") as fh:
-            fh.write(restore_template_fidelity(buf.getvalue(), xlsx_bytes, [sheet_name]))
+            fh.write(restore_template_fidelity(buf.getvalue(), xlsx_bytes, printed))
         profile = "file://" + os.path.join(tmp, "profile")
         with _SOFFICE_LOCK:
             try:
@@ -396,6 +416,32 @@ def render_pdf_libreoffice(xlsx_bytes: bytes, sheet_name: str, timeout: int = 90
             raise RenderError("LibreOffice did not produce a PDF.")
         with open(out, "rb") as fh:
             return fh.read()
+
+
+def render_pdf_sheets(xlsx_bytes: bytes, sheet_names: list, fallback_bytes: Optional[bytes] = None) -> tuple[bytes, str]:
+    """render_pdf of several sheets in one file, in the workbook's order (custom mappings on further sheets)."""
+    if len(sheet_names) == 1:
+        return render_pdf(xlsx_bytes, sheet_names[0], fallback_bytes)
+    if soffice_path():
+        try:                      # one conversion: LibreOffice also prints a hidden sheet that has a print area
+            return render_pdf_libreoffice(xlsx_bytes, sheet_names[0], more=tuple(sheet_names[1:])), "libreoffice"
+        except RenderError:
+            pass
+    import pypdfium2
+    from .io_list_pagination import _PDFIUM
+    parts = [render_pdf_builtin(sheet_model(xlsx_bytes, n, fallback_bytes)) for n in sheet_names]
+    with _PDFIUM:
+        out = pypdfium2.PdfDocument.new()
+        sources = [pypdfium2.PdfDocument(p) for p in parts]
+        try:
+            for src in sources:
+                out.import_pages(src)
+            buf = io.BytesIO()
+            out.save(buf)
+        finally:
+            for doc in sources + [out]:
+                doc.close()
+    return buf.getvalue(), "builtin"
 
 
 def render_pdf(xlsx_bytes: bytes, sheet_name: str, fallback_bytes: Optional[bytes] = None) -> tuple[bytes, str]:

@@ -268,7 +268,10 @@ def test_error_messages(client):
     a["fields"]["revision"]["targets"][0]["cell"] = "G2"                              # not a formula cell, fine
     wb = openpyxl.load_workbook(BUNDLED); wb["Coversheet"]["A22"] = "=1+1"; buf = io.BytesIO(); wb.save(buf)
     f = gen(client, buf.getvalue(), ids, analyze_via_api(client, tpl_bytes())["fields"], "Coversheet")
-    assert f.status_code == 422 and "formula" in f.json()["detail"]
+    assert f.status_code == 200                                              # a mapped formula cell is replaced by the value
+    r = client.get(f"{URL}/download")
+    assert openpyxl.load_workbook(io.BytesIO(r.content))["Coversheet"]["A22"].value == VALUES["revision"]
+    assert any("held the formula =1+1" in w for w in f.json()["warnings"])
 
 
 # ── 6. old workflow unchanged ────────────────────────────────────────────────

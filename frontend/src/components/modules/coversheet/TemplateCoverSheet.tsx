@@ -17,6 +17,8 @@ import Alert from '../../ui/Alert';
 import Button from '../../ui/Button';
 import type { MdlRecord } from './MdlSelector';
 import VisualCellMapper from './VisualCellMapper';
+import type { CustomMapping } from './CustomMappingList';
+import { applySavedCustom, applySavedFields, useMappingConfig, type Loaded } from './useMappingConfig';
 
 type Confidence = 'high' | 'medium' | 'none';
 interface Target { cell: string; mode: string; current?: string; confirmed: boolean; label?: string; where?: string; note?: string; optional?: boolean }
@@ -124,12 +126,14 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
   const [formats, setFormats] = useState({ xlsx: true, pdf: true });
   const [clearHistory, setClearHistory] = useState(true);
 
-  const [preview, setPreview] = useState<{ model: Model; warnings: string[]; doc: string } | null>(null);
+  const [preview, setPreview] = useState<{ model: Model; extra: { sheet: string; model: Model }[]; warnings: string[]; doc: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewDoc, setPreviewDoc] = useState('');
   const [generating, setGenerating] = useState(false);
   const [done, setDone] = useState<{ filename: string; kind: string; files: string[]; warnings: string[]; engine: string | null; message: string } | null>(null);
   const [mappingIssues, setMappingIssues] = useState<string[]>([]);
+  const [custom, setCustom] = useState<CustomMapping[]>([]);
+  const fromSession = useRef(false);                        // the browser session holds a newer mapping than the saved one
   const mapperRef = useRef<HTMLDivElement>(null);
   const documentsRef = useRef<HTMLDivElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
@@ -138,28 +142,59 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
   const pickedList = useMemo(() => Object.values(picked), [picked]);
 
   // ── template upload + analysis ──
-  const analyze = useCallback(async (f: File, sheet?: string) => {
+  const analyze = useCallback(async (f: File, sheet?: string, useSession = true) => {
     setAnalyzing(true); setError(null); setPreview(null); setDone(null);
     try {
       const fd = new FormData(); fd.append('file', f); if (sheet) fd.append('sheet', sheet);
       const r = await api.post<Analysis>('/coversheet/template/analyze', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       let a = r.data;
+      fromSession.current = false;
       try {                                                      // confirmed mapping of this browser session
         const saved = JSON.parse(sessionStorage.getItem(MAP_KEY) || 'null');
-        if (saved && saved.sig === sigOf(f) && saved.sheet === a.sheet) a = { ...a, fields: saved.fields };
+        if (useSession && saved && saved.sig === sigOf(f) && saved.sheet === a.sheet && (saved.project || '') === getCurrentProject()) {
+          a = { ...a, fields: saved.fields };
+          setCustom(saved.custom || []);
+          fromSession.current = true;
+        }
       } catch { /* optional */ }
       setAnalysis(a);
-    } catch (e: any) { setAnalysis(null); setError(errText(e, 'The template could not be analysed.')); }
+      return a;
+    } catch (e: any) { setAnalysis(null); setError(errText(e, 'The template could not be analysed.')); return null; }
     finally { setAnalyzing(false); }
   }, []);
 
-  const onFile = (f: File | null) => { setFile(f); setAnalysis(null); if (f) analyze(f); };
+  const onFile = (f: File | null) => { setFile(f); setAnalysis(null); setCustom([]); if (f) analyze(f); };
 
+  const remember = (a: Analysis, next: CustomMapping[]) => {
+    if (!file) return;
+    try { sessionStorage.setItem(MAP_KEY, JSON.stringify({ sig: sigOf(file), project: getCurrentProject(), sheet: a.sheet, fields: a.fields, custom: next })); } catch { /* optional */ }
+  };
   const updateFields = (next: Record<string, FieldMap>) => {
     if (!analysis || !file) return;
-    setAnalysis({ ...analysis, fields: next }); setPreview(null); setDone(null);
-    try { sessionStorage.setItem(MAP_KEY, JSON.stringify({ sig: sigOf(file), sheet: analysis.sheet, fields: next })); } catch { /* optional */ }
+    const a = { ...analysis, fields: next };
+    setAnalysis(a); setPreview(null); setDone(null); remember(a, custom);
   };
+  const updateCustom = (next: CustomMapping[]) => {
+    setCustom(next); setPreview(null); setDone(null);
+    if (analysis) remember(analysis, next);
+  };
+
+  // the mapping saved for this project and template
+  const restore = async (c: Loaded) => {
+    if (!file || !analysis) return;
+    const a = c.sheet && c.sheet !== analysis.sheet && analysis.sheets.includes(c.sheet) ? await analyze(file, c.sheet, false) : analysis;
+    if (!a) return;
+    const check = c.match !== 'file';
+    setAnalysis({ ...a, fields: applySavedFields(a.fields, c.fields, check) });
+    setCustom(applySavedCustom(c.custom, check));
+    setVals(v => ({ ...v, ...Object.fromEntries(Object.entries(c.values || {}).filter(([k, x]) => k in v && x)) }));
+    setPreview(null); setDone(null);
+  };
+  const switched = () => {
+    setCustom([]); setVals({ revision: '', date: todayIso(), prepared_by: '', checked_by: '', approved_by: '' });
+    if (file) { const sheet = analysis?.sheet; setAnalysis(null); analyze(file, sheet, false); }
+  };
+  const config = useMappingConfig('template', file, !!analysis, restore, switched, () => fromSession.current);
   /** the automatic mapping of this template again; the mapper decides what to apply */
   const reanalyse = async () => {
     if (!file || !analysis) return null;
@@ -223,7 +258,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
 
   const body = (docs: MdlRecord[]) => JSON.stringify({
     project_id: projectId, record_ids: docs.map(d => d.mdl_record_id), sheet: analysis?.sheet,
-    mapping: analysis?.fields, values: vals, clear_history: clearHistory,
+    mapping: analysis?.fields, custom_mappings: custom, values: vals, clear_history: clearHistory,
     formats: [formats.xlsx && 'xlsx', formats.pdf && 'pdf'].filter(Boolean),
   });
 
@@ -234,7 +269,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
     try {
       const fd = new FormData(); fd.append('file', file); fd.append('data', body([doc]));
       const r = await api.post('/coversheet/template/preview', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setPreview({ model: r.data.model, warnings: r.data.warnings || [], doc: doc.document_number });
+      setPreview({ model: r.data.model, extra: r.data.extra_sheets || [], warnings: r.data.warnings || [], doc: doc.document_number });
     } catch (e: any) { setPreview(null); setError(errText(e, 'Preview failed.')); }
     finally { setPreviewing(false); }
   };
@@ -248,7 +283,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
       setDone(r.data);
     } catch (e: any) { setError(errText(e, 'Generation failed.')); }
     finally { setGenerating(false); }
-  }, [file, analysis, pickedList, vals, formats, clearHistory, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [file, analysis, custom, pickedList, vals, formats, clearHistory, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onGenerate = () => { if (problems.length) return; runGenerate(); };
 
@@ -287,7 +322,7 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
               {analysis.print_area ? ` · print area ${analysis.print_area}` : ''}{analysis.protected ? ' · protected sheet' : ''}{analysis.formulas ? ` · ${analysis.formulas} formula(s)` : ''}</p>
           </div>
         )}
-        <p className="text-xs" style={{ color: 'var(--t2)' }}>Your master template is only read - every output is a new file. The field mapping you confirm below is kept for this browser session only.</p>
+        <p className="text-xs" style={{ color: 'var(--t2)' }}>Your master template is only read - every output is a new file. The mapping below is kept for this browser session; "Save Mapping Configuration" keeps it for the project and this template.</p>
       </div>
 
       {/* 2. visual cell mapping */}
@@ -303,6 +338,10 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
             previewBlocked={problems[0] || ''} previewing={previewing}
             onContinue={() => documentsRef.current?.scrollIntoView({ behavior: 'smooth' })}
             onIssues={setMappingIssues}
+            custom={custom} onCustomChange={updateCustom}
+            onSave={() => config.save({ sheet: analysis.sheet, fields: analysis.fields, custom, values: vals })}
+            saving={config.saving} saveNote={config.note}
+            saveBlocked={config.project ? '' : 'Select a project (Master Document List section) to save this mapping configuration.'}
           />
           {analysis.table && (
             <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--t1)' }}>
@@ -393,6 +432,11 @@ export default function TemplateCoverSheet({ mdlActive, mdlKey = '' }: Props) {
             </div>
             {preview.warnings.map(w => <p key={w} className="text-xs" style={{ color: 'var(--gold)' }}>{w}</p>)}
             <ModelPreview model={preview.model} />
+            {preview.extra.map(x => (
+              <div key={x.sheet} className="space-y-1">
+                <p className="text-xs" style={{ color: 'var(--t2)' }}>Worksheet {x.sheet} (has custom mappings)</p>
+                <ModelPreview model={x.model} />
+              </div>))}
           </div>
         )}
       </div>

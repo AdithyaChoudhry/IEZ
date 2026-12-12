@@ -7,6 +7,10 @@
  * It edits the same `fields` structure the analysis returns and the server fills from (targets / parts with `confirmed`), so
  * nothing about generation changes. Extra property `by` ('select' | 'typed' | 'user') only drives the status shown here.
  * Nothing is written to the template: the server only reads it to draw the view.
+ *
+ * Below the standard fields the engineer adds custom mappings (CustomMappingList): name, worksheet, cell, value. Any mapped
+ * cell may hold a formula - it is replaced by the value in the generated sheet. Two mappings of one cell (or of one merged
+ * range, on the same worksheet) are a conflict.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Eye, Loader2, Maximize2, Minimize2, MousePointerClick, RotateCcw, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react';
@@ -14,6 +18,7 @@ import api from '@/services/api';
 import Button from '../../ui/Button';
 import Alert from '../../ui/Alert';
 import { SheetCells, type Model } from './TemplateCoverSheet';
+import CustomMappingList, { FORMULA_NOTE, newMapping, type CustomMapping, type RowInfo } from './CustomMappingList';
 
 export type By = 'select' | 'typed' | 'user';
 export interface MapTarget { cell?: string; confirmed: boolean; current?: string; where?: string; note?: string; mode?: string; by?: By }
@@ -49,6 +54,13 @@ interface Props<F extends MapField> {
   onContinue: () => void;
   /** conflicts and invalid references - generation must wait for these */
   onIssues: (issues: string[]) => void;
+  custom: CustomMapping[];
+  onCustomChange: (next: CustomMapping[]) => void;
+  /** saving the configuration needs a project; `saveBlocked` says why it cannot be saved */
+  onSave: () => void;
+  saving: boolean;
+  saveBlocked: string;
+  saveNote: string;
 }
 
 const PART_LABEL: Record<string, string> = { job_no: 'Job No.', project_no: 'Project', doc_code: 'Doc. Code', serial_no: 'Serial No.' };
@@ -69,6 +81,9 @@ const rangeText = (m: number[]) => `${colName(m[1])}${m[0]}:${colName(m[3])}${m[
 
 /** One line of the field panel: a target cell of a field, or one box of a split document number. */
 interface Row { id: string; key: string; index: number; part?: string; cell: string; confirmed: boolean; by?: By }
+/** One mapping that writes a cell, standard or custom. `owner` tells whether two of them are different mappings. */
+interface Use { id: string; owner: string; kind: string; name: string; state: () => State }
+const MAX_ROW = 2000, MAX_COL = 256;          // the server's limits for a custom cell
 
 function rowsOf(fields: Fields, key: string): Row[] {
   const f = fields[key];
@@ -94,26 +109,35 @@ const STATE: Record<State, { text: string; color: string; bg: string }> = {
 };
 
 export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
-  const { file, sheet, sheets, onSheetChange, fields, order, onChange, values, table, onReanalyse, onPreview, previewBlocked, previewing, onContinue, onIssues } = props;
-  const [view, setView] = useState<View | null>(null);
+  const { file, sheet, sheets, onSheetChange, fields, order, onChange, values, table, onReanalyse, onPreview, previewBlocked, previewing, onContinue, onIssues,
+    custom, onCustomChange, onSave, saving, saveBlocked, saveNote } = props;
+  const [views, setViews] = useState<Record<string, View>>({});       // by worksheet
+  const [focus, setFocus] = useState<string | null>(null);            // worksheet shown for a custom mapping (null = cover sheet)
+  const [activeCustom, setActiveCustom] = useState<string | null>(null);
+  const loading = useRef<{ file: string; sheets: Set<string> }>({ file: '', sheets: new Set() });
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<Row | null>(null);
   const [zoom, setZoom] = useState(1);
   const [full, setFull] = useState(false);
   const [tab, setTab] = useState<'grid' | 'print'>('grid');
-  const [printed, setPrinted] = useState<string[] | null>(null);
+  const [printed, setPrinted] = useState<{ sheet: string; pages: string[] } | null>(null);
   const [printing, setPrinting] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [clicked, setClicked] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [ask, setAsk] = useState<{ row: Row; ref: string; by: By; text: string } | null>(null);
+  const [ask, setAsk] = useState<{ ref: string; text: string; label: string; apply: () => void } | null>(null);
   const [reanalysis, setReanalysis] = useState<Record<string, F> | null>(null);
   const [reanalysing, setReanalysing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const initial = useRef<{ key: string; fields: Record<string, F> } | null>(null);
 
-  const viewKey = `${file.name}|${file.size}|${file.lastModified}|${sheet}`;
+  const fileKey = `${file.name}|${file.size}|${file.lastModified}`;
+  const viewKey = `${fileKey}|${sheet}`;
+  const viewSheet = focus ?? sheet;
+  const cover = views[sheet] || null;                                 // where the standard fields are written
+  const view = views[viewSheet] || null;                              // what the grid shows
+  const names = cover?.sheets || sheets;
   if (initial.current?.key !== viewKey) initial.current = { key: viewKey, fields };
 
   const fit = useCallback((v: View | null = view) => {
@@ -121,74 +145,121 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
     if (v && w) setZoom(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (w - HEAD_W - 18) / v.model.width)));
   }, [view]);
 
+  useEffect(() => { setError(null); setActive(null); setActiveCustom(null); setFocus(null); setTab('grid'); setClicked(null); setDrafts({}); }, [viewKey]);
+  // the layout of every worksheet in use: the cover sheet, the one on screen and those with a custom mapping
+  const needed = [...new Set([sheet, viewSheet, ...custom.map(m => m.sheet)])].filter(s => s === sheet || names.includes(s));
   useEffect(() => {
-    let gone = false;
-    setView(null); setError(null); setActive(null); setPrinted(null); setTab('grid'); setClicked(null); setDrafts({});
-    const fd = new FormData(); fd.append('file', file); fd.append('sheet', sheet);
-    api.post<View>('/coversheet/template/view', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
-      .then(r => { if (!gone) setView(r.data); })
-      .catch(e => { if (!gone) setError(e?.response?.data?.detail || 'The template preview could not be loaded.'); });
-    return () => { gone = true; };
-  }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (loading.current.file !== fileKey) { loading.current = { file: fileKey, sheets: new Set() }; setViews({}); setPrinted(null); }
+    for (const s of needed) {
+      if (loading.current.sheets.has(s)) continue;
+      loading.current.sheets.add(s);
+      const fd = new FormData(); fd.append('file', file); fd.append('sheet', s);
+      api.post<View>('/coversheet/template/view', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+        .then(r => { if (loading.current.file === fileKey) setViews(v => ({ ...v, [s]: r.data })); })
+        .catch(e => { if (loading.current.file === fileKey) { loading.current.sheets.delete(s); setError(e?.response?.data?.detail || 'The template preview could not be loaded.'); } });
+    }
+  }, [fileKey, needed.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => { if (view) fit(view); }, [view, full]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (ask) setAsk(null); else if (reanalysis) setReanalysis(null); else if (active) setActive(null); else if (full) setFull(false);
+      if (ask) setAsk(null); else if (reanalysis) setReanalysis(null); else if (active) setActive(null);
+      else if (activeCustom) setActiveCustom(null); else if (full) setFull(false);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [ask, reanalysis, active, full]);
+  }, [ask, reanalysis, active, activeCustom, full]);
 
   // ── status of every line ──
   const allRows = useMemo(() => order.filter(k => fields[k]).flatMap(k => rowsOf(fields, k)), [fields, order]);
-  const resolved = useCallback((cell: string) => {
-    if (!view) return null;
+  const resolved = useCallback((cell: string) => {                   // a standard field, on the cover sheet
+    if (!cover) return null;
     const rc = parseRef(cell);
-    if (!rc || rc[0] > view.rows || rc[1] > view.cols) return null;
-    return anchorAt(view, rc[0], rc[1]);
-  }, [view]);
-  const shared = useMemo(() => {                      // writable cell -> fields mapped to it
-    const m: Record<string, Row[]> = {};
+    if (!rc || rc[0] > cover.rows || rc[1] > cover.cols) return null;
+    return anchorAt(cover, rc[0], rc[1]);
+  }, [cover]);
+  const resolvedCustom = useCallback((m: CustomMapping) => {         // may lie beyond the drawn area of its worksheet
+    const rc = m.cell.includes(':') ? null : parseRef(m.cell);
+    const v = views[m.sheet];
+    if (!rc || !v || rc[0] > MAX_ROW || rc[1] > MAX_COL) return null;
+    return anchorAt(v, rc[0], rc[1]);
+  }, [views]);
+  const uses = useMemo(() => {                                       // worksheet!writable cell -> every mapping that writes it
+    const map: Record<string, Use[]> = {};
+    const add = (key: string, use: Use) => (map[key] ||= []).push(use);
     for (const r of allRows) {
       const a = r.cell && !fields[r.key].skipped ? resolved(r.cell) : null;
-      if (a) (m[a] ||= []).push(r);
+      if (a) add(`${sheet}!${a}`, { id: r.id, owner: r.key, kind: fields[r.key].kind || 'text', name: fields[r.key].label + (r.part ? ` - ${PART_LABEL[r.part]}` : ''), state: () => stateOf(r) });
     }
-    return m;
-  }, [allRows, fields, resolved]);
+    custom.forEach((m, i) => {
+      const a = resolvedCustom(m);
+      if (a) add(`${m.sheet}!${a}`, { id: m.id, owner: m.id, kind: 'text', name: m.name.trim() || `Custom mapping ${i + 1}`, state: () => customState(m) });
+    });
+    return map;
+  }, [allRows, fields, custom, sheet, resolved, resolvedCustom]); // eslint-disable-line react-hooks/exhaustive-deps
+  const clashes = (key: string, owner: string, kind: string) => (uses[key] || []).some(o => o.owner !== owner && o.kind === kind);   // a signature over text is only a warning
   const conflicting = useCallback((r: Row) => {
     const a = resolved(r.cell);
-    const kind = (k: string) => fields[k].kind || 'text';
-    return !!a && (shared[a] || []).some(o => o.key !== r.key && kind(o.key) === kind(r.key));   // a signature over text is only a warning
-  }, [shared, resolved, fields]);
+    return !!a && clashes(`${sheet}!${a}`, r.key, fields[r.key].kind || 'text');
+  }, [uses, resolved, fields, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
   const stateOf = useCallback((r: Row): State => {
     const f = fields[r.key];
     if (f.skipped) return 'skipped';
     if (!r.cell) return f.required && !allRows.some(o => o.key === r.key && o.cell) ? 'required' : 'unmapped';
-    if (!view) return r.confirmed ? 'auto' : 'confirm';
-    const a = resolved(r.cell);
-    if (!a || view.formulas.includes(a)) return 'invalid';
+    if (!cover) return r.confirmed ? 'auto' : 'confirm';
+    if (!resolved(r.cell)) return 'invalid';
     if (conflicting(r)) return 'conflict';
     if (!r.confirmed) return 'confirm';
     return r.by === 'typed' ? 'manual' : r.by ? 'user' : 'auto';
-  }, [fields, allRows, view, resolved, conflicting]);
+  }, [fields, allRows, cover, resolved, conflicting]);
+  const customState = (m: CustomMapping): State => {
+    if (!m.cell) return 'unmapped';
+    if (!views[m.sheet]) return 'confirm';
+    const a = resolvedCustom(m);
+    if (!a) return 'invalid';
+    if (clashes(`${m.sheet}!${a}`, m.id, 'text')) return 'conflict';
+    return m.confirmed ? 'manual' : 'confirm';
+  };
+  const customInfo = (m: CustomMapping): RowInfo => {
+    const a = resolvedCustom(m);
+    const v = views[m.sheet];
+    const rc = a ? parseRef(a) : null;
+    const merge = v && rc ? mergeAt(v, rc[0], rc[1]) : undefined;
+    const st = customState(m);
+    return {
+      state: st === 'manual' ? { ...STATE.manual, text: 'Mapped' } : STATE[st], anchor: a, merged: merge ? rangeText(merge) : '',
+      current: a ? v?.texts[a] || '' : '', formula: !!a && !!v?.formulas.includes(a),
+    };
+  };
 
   const issues = useMemo(() => {
-    if (!view) return [];
     const out: string[] = [];
-    for (const [cell, rows] of Object.entries(shared)) {
-      const names = [...new Set(rows.filter(conflicting).map(r => fields[r.key].label))];
-      if (names.length > 1) out.push(`Mapping conflict: ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are mapped to ${cell}. Select separate destination cells.`);
+    for (const [key, list] of Object.entries(uses)) {
+      const clash = list.filter(u => clashes(key, u.owner, u.kind));
+      const labels = [...new Set(clash.map(u => u.owner))].map(o => clash.find(u => u.owner === o)!.name);
+      if (labels.length > 1) {
+        const [s, cell] = [key.slice(0, key.lastIndexOf('!')), key.slice(key.lastIndexOf('!') + 1)];
+        out.push(`Mapping conflict: ${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]} are mapped to ${cell}${s === sheet ? '' : ` on ${s}`}. Select separate destination cells.`);
+      }
     }
-    for (const r of allRows) {
-      if (!r.cell || fields[r.key].skipped) continue;
-      const a = resolved(r.cell);
-      if (!a) out.push(`${fields[r.key].label}: "${r.cell}" is not a cell of this sheet (A1 to ${colName(view.cols)}${view.rows}).`);
-      else if (view.formulas.includes(a)) out.push(`${fields[r.key].label}: ${a} holds a formula and cannot receive a value.`);
+    if (cover) {
+      for (const r of allRows) {
+        if (!r.cell || fields[r.key].skipped) continue;
+        if (!resolved(r.cell)) out.push(`${fields[r.key].label}: "${r.cell}" is not a cell of this sheet (A1 to ${colName(cover.cols)}${cover.rows}).`);
+      }
     }
+    custom.forEach((m, i) => {
+      const label = m.name.trim() || `Custom mapping ${i + 1}`;
+      if (!m.name.trim()) out.push(`${label}: enter a mapping header name.`);
+      if (!m.cell) out.push(`${label}: choose the target cell.`);
+      else if (views[m.sheet] && !resolvedCustom(m)) out.push(`${label}: "${m.cell}" is not a usable cell (A1 to ${colName(MAX_COL)}${MAX_ROW}).`);
+      else if (!names.includes(m.sheet) && m.sheet !== sheet) out.push(`${label}: worksheet "${m.sheet}" is not in this template.`);
+      else if (!m.confirmed) out.push(`${label}: confirm or change the cell.`);
+      if (!m.value.trim()) out.push(`${label}: enter the value, or remove the mapping.`);
+    });
     return out;
-  }, [view, shared, conflicting, allRows, fields, resolved]);
+  }, [uses, cover, views, custom, allRows, fields, resolved, resolvedCustom, sheet, names]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { onIssues(issues); }, [issues.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const summary = useMemo(() => {
@@ -197,10 +268,10 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
     const mapped = keys.filter(k => !fields[k].skipped && has(k)).length;
     return {
       total: keys.length, mapped, unmapped: keys.length - mapped,
-      conflicts: keys.filter(k => rowsOf(fields, k).some(r => stateOf(r) === 'conflict')).length,
+      conflicts: keys.filter(k => rowsOf(fields, k).some(r => stateOf(r) === 'conflict')).length + custom.filter(m => customState(m) === 'conflict').length,
       pending: keys.filter(k => fields[k].required && !has(k)).length,
     };
-  }, [order, fields, allRows, resolved, stateOf]);
+  }, [order, fields, allRows, resolved, stateOf, custom, uses]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── edits ──
   const write = (row: Row, patch: { cell: string; confirmed: boolean; by: By }) => {
@@ -213,7 +284,7 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
       const target: MapTarget = {
         ...(old || {}), ...patch,
         mode: moved ? (f.kind === 'image' ? 'image' : 'replace') : old.mode,
-        current: view?.texts[patch.cell] || '',
+        current: cover?.texts[patch.cell] || '',
         where: moved ? (patch.by === 'select' ? 'selected on the template' : 'typed') : old.where,
         note: moved ? undefined : old.note,
       };
@@ -224,22 +295,48 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
     onChange({ ...fields, [row.key]: next as F });
   };
 
-  /** put a reference into a line, after the checks: merged cells go to their writable cell, formulas are refused, text asks first */
+  /** put a reference into a line, after the checks: merged cells go to their writable cell, text asks first */
   const assign = (row: Row, ref: string, by: By) => {
-    if (!view) return;
+    if (!cover) return;
     const text = ref.trim().toUpperCase();
     const rc = parseRef(text);
     setMessage(null);
-    if (!rc || rc[0] > view.rows || rc[1] > view.cols) { write(row, { cell: text, confirmed: false, by }); return; }   // shown as invalid
+    if (!rc || rc[0] > cover.rows || rc[1] > cover.cols) { write(row, { cell: text, confirmed: false, by }); return; }   // shown as invalid
     const image = fields[row.key].kind === 'image';
-    const cell = image && text.includes(':') ? text : anchorAt(view, rc[0], rc[1]);
-    const a = anchorAt(view, rc[0], rc[1]);
-    if (view.formulas.includes(a)) { setMessage(`${a} holds a formula (${view.texts[a]?.slice(0, 40)}). It cannot receive a value - choose another cell.`); return; }
-    const content = view.texts[a];
-    if (content && cell !== row.cell && !image) { setAsk({ row, ref: cell, by, text: content }); return; }
-    write(row, { cell, confirmed: true, by });
-    setActive(null); setClicked(cell);
+    const cell = image && text.includes(':') ? text : anchorAt(cover, rc[0], rc[1]);
+    const a = anchorAt(cover, rc[0], rc[1]);
+    const content = cover.texts[a];
+    const apply = () => { write(row, { cell, confirmed: true, by }); setActive(null); setClicked(cell); };
+    // a formula cell is not asked about: the note under the line says what happens to it
+    if (content && cell !== row.cell && !image && !cover.formulas.includes(a)) { setAsk({ ref: cell, text: content, label: nameOf(row), apply }); return; }
+    apply();
   };
+
+  const patchCustom = (id: string, patch: Partial<CustomMapping>) => {
+    onCustomChange(custom.map(m => (m.id === id ? { ...m, ...patch } : m)));
+    if (patch.sheet && activeCustom === id) setFocus(patch.sheet);
+  };
+  const assignCustom = (id: string, ref: string) => {
+    const m = custom.find(x => x.id === id);
+    if (!m) return;
+    const v = views[m.sheet];
+    const rc = ref.includes(':') ? null : parseRef(ref);
+    setMessage(null);
+    if (!rc || !v || rc[0] > MAX_ROW || rc[1] > MAX_COL) { patchCustom(id, { cell: ref, confirmed: true }); return; }
+    const cell = anchorAt(v, rc[0], rc[1]);
+    const content = v.texts[cell];
+    const apply = () => { patchCustom(id, { cell, confirmed: true }); setActiveCustom(null); setClicked(cell); };
+    if (content && cell !== m.cell && !v.formulas.includes(cell)) { setAsk({ ref: cell, text: content, label: m.name.trim() || 'this mapping', apply }); return; }
+    apply();
+  };
+  const addCustom = () => { setActive(null); setActiveCustom(null); onCustomChange([...custom, newMapping(viewSheet)]); };
+  const selectCustom = (id: string) => {
+    const m = custom.find(x => x.id === id)!;
+    setActive(null); setTab('grid');
+    setFocus(m.sheet);
+    setActiveCustom(activeCustom === id ? null : id);
+  };
+  const removeCustom = (id: string) => { onCustomChange(custom.filter(m => m.id !== id)); if (activeCustom === id) setActiveCustom(null); };
 
   const clear = (row: Row) => {
     const f = fields[row.key];
@@ -274,7 +371,7 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
     for (const k of order) {
       const f = fields[k];
       if (!f || f.skipped) continue;
-      const ok = (c?: string) => { const a = c ? resolved(c) : null; return !!a && !view?.formulas.includes(a); };
+      const ok = (c?: string) => !!c && !!resolved(c);
       next[k] = {
         ...f,
         targets: f.targets.map(t => (!t.confirmed && ok(t.cell) ? { ...t, confirmed: true, by: 'user' as By } : t)),
@@ -282,16 +379,17 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
       };
     }
     onChange(next);
+    if (custom.some(m => !m.confirmed)) onCustomChange(custom.map(m => (!m.confirmed && resolvedCustom(m) ? { ...m, confirmed: true } : m)));
   };
 
   const showPrinted = async () => {
     setTab('print');
-    if (printed || printing) return;
+    if (printed?.sheet === viewSheet || printing) return;
     setPrinting(true);
     try {
-      const fd = new FormData(); fd.append('file', file); fd.append('sheet', sheet);
+      const fd = new FormData(); fd.append('file', file); fd.append('sheet', viewSheet);
       const r = await api.post<{ pages: string[] }>('/coversheet/template/view/printed', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setPrinted(r.data.pages);
+      setPrinted({ sheet: viewSheet, pages: r.data.pages });
     } catch (e: any) { setMessage(e?.response?.data?.detail || 'The printed view could not be drawn.'); setTab('grid'); }
     finally { setPrinting(false); }
   };
@@ -318,7 +416,7 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
   const nameOf = (r: Row) => fields[r.key].label + (r.part ? ` - ${PART_LABEL[r.part]}` : '');
   const goTo = (ref: string) => {
     const b = boxOf(ref), s = scroller.current;
-    setTab('grid'); setClicked(resolved(ref));
+    setTab('grid'); setClicked(ref);
     if (b && s) s.scrollTo({ left: Math.max(0, b.left - s.clientWidth / 3), top: Math.max(0, b.top - s.clientHeight / 3), behavior: 'smooth' });
   };
 
@@ -327,13 +425,15 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
   const inputStyle = { background: 'var(--s3)', color: 'var(--t0)', border: '1px solid var(--b1)' } as const;
   const tool = 'rounded-lg px-2 py-1 text-xs inline-flex items-center gap-1';
   const linkStyle = { color: 'var(--t2)' } as const;
-  const hoverRows = hover ? shared[hover] || [] : [];
+  const hoverRows = hover ? uses[`${viewSheet}!${hover}`] || [] : [];
+  const hoverNames = hoverRows.map(u => u.name).join(', ');
 
   return (
     <div className={full ? 'fixed inset-0 z-50 overflow-auto p-4 space-y-3' : 'space-y-3'} style={full ? { background: 'var(--s1)' } : undefined} data-testid="visual-mapper">
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" onClick={autoMap} loading={reanalysing}><Wand2 className="w-3.5 h-3.5" /> Auto Map</Button>
         <Button size="sm" variant="secondary" onClick={confirmAll}><Check className="w-3.5 h-3.5" /> Confirm detected cells</Button>
+        <Button size="sm" variant="secondary" onClick={addCustom}>+ Add Custom Mapping</Button>
         <Button size="sm" variant="secondary" onClick={() => { if (initial.current) { onChange(initial.current.fields); setDrafts({}); setMessage('Mapping reset to how it was when the template was opened.'); } }}>
           <RotateCcw className="w-3.5 h-3.5" /> Reset Mapping</Button>
         <Button size="sm" variant="secondary" onClick={() => setMessage(issues.length ? `${issues.length} problem(s) to correct - see the list below.` : summary.pending ? `${summary.pending} required field(s) still need a cell.` : 'Mapping is valid: no conflicts, every required field has a cell.')}>
@@ -342,6 +442,7 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
           <span>Total fields: <b style={{ color: 'var(--t0)' }}>{summary.total}</b></span>
           <span>Mapped: <b style={{ color: '#15803d' }}>{summary.mapped}</b></span>
           <span>Unmapped: <b>{summary.unmapped}</b></span>
+          <span>Custom: <b style={{ color: 'var(--t0)' }}>{custom.length}</b></span>
           <span>Conflicting: <b style={{ color: summary.conflicts ? '#dc2626' : undefined }}>{summary.conflicts}</b></span>
           <span>Required pending: <b style={{ color: summary.pending ? '#c2410c' : undefined }}>{summary.pending}</b></span>
         </span>
@@ -349,11 +450,11 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
 
       {error && <Alert variant="error">{error}</Alert>}
       {message && <Alert variant="info" onClose={() => setMessage(null)}>{message}</Alert>}
-      {active && (
+      {(active || activeCustom) && (
         <div className="rounded-xl px-3 py-2 text-sm flex items-center gap-2 sticky top-0 z-30" style={{ background: '#1d4ed8', color: '#fff' }} data-testid="selecting">
           <MousePointerClick className="w-4 h-4" />
-          <span>Select the destination cell for <b>{nameOf(active)}</b>.</span>
-          <button className="ml-auto underline text-xs" onClick={() => setActive(null)}>Cancel Selection (Esc)</button>
+          <span>Select the destination cell for <b>{active ? nameOf(active) : custom.find(m => m.id === activeCustom)?.name.trim() || 'the custom mapping'}</b>{names.length > 1 ? ` on ${viewSheet}` : ''}.</span>
+          <button className="ml-auto underline text-xs" onClick={() => { setActive(null); setActiveCustom(null); }}>Cancel Selection (Esc)</button>
         </div>
       )}
 
@@ -377,7 +478,7 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
                   const st = stateOf(r);
                   const a = resolved(r.cell);
                   const rc = a ? parseRef(a)! : null;
-                  const m = rc && view ? mergeAt(view, rc[0], rc[1]) : undefined;
+                  const m = rc && cover ? mergeAt(cover, rc[0], rc[1]) : undefined;
                   const draft = drafts[r.id];
                   const commit = () => { if (draft !== undefined && draft !== r.cell) { if (draft) assign(r, draft, 'typed'); else clear(r); } setDrafts(d => ({ ...d, [r.id]: undefined as unknown as string })); };
                   return (
@@ -388,34 +489,40 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
                           value={draft ?? r.cell} onChange={e => setDrafts(d => ({ ...d, [r.id]: e.target.value.toUpperCase().replace(/[^A-Z0-9:]/g, '') }))}
                           onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') commit(); }} />
                         <button className={tool} style={{ background: active?.id === r.id ? '#2563eb' : 'var(--s3)', color: active?.id === r.id ? '#fff' : 'var(--t0)', border: '1px solid var(--b1)' }}
-                          onClick={() => { setActive(active?.id === r.id ? null : r); setTab('grid'); if (r.cell) goTo(r.cell); }}>
+                          onClick={() => { setActive(active?.id === r.id ? null : r); setActiveCustom(null); setFocus(null); setTab('grid'); if (r.cell) goTo(r.cell); }}>
                           <MousePointerClick className="w-3 h-3" /> Select Cell</button>
                         {r.cell && st === 'confirm' && <button className={tool} style={{ border: '1px solid var(--b1)', color: '#15803d' }} onClick={() => write(r, { cell: r.cell, confirmed: true, by: 'user' })}><Check className="w-3 h-3" /> Confirm</button>}
                         {r.cell && <button className={tool} style={linkStyle} onClick={() => clear(r)} title="Clear mapping"><X className="w-3 h-3" /> Clear</button>}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full" style={{ color: STATE[st].color, background: STATE[st].bg }}>{STATE[st].text}</span>
-                        {a && <button className="text-[10px] underline" style={linkStyle} onClick={() => goTo(r.cell)}>{a}{m ? ` · merged ${rangeText(m)}` : ''}</button>}
-                        {a && view?.texts[a] && <span className="text-[10px] truncate max-w-[170px]" style={linkStyle} title={view.texts[a]}>now “{view.texts[a].replace(/\s+/g, ' ').slice(0, 24)}”</span>}
+                        {a && <button className="text-[10px] underline" style={linkStyle} onClick={() => { setFocus(null); goTo(a); }}>{a}{m ? ` · merged ${rangeText(m)}` : ''}</button>}
+                        {a && cover?.texts[a] && !cover.formulas.includes(a) && <span className="text-[10px] truncate max-w-[170px]" style={linkStyle} title={cover.texts[a]}>now “{cover.texts[a].replace(/\s+/g, ' ').slice(0, 24)}”</span>}
                       </div>
+                      {a && cover?.formulas.includes(a) && <p className="text-[11px]" style={{ color: '#2563eb' }}>{FORMULA_NOTE}</p>}
                     </div>
                   );
                 })}
                 {!f.skipped && f.targets.length > 0 && (
                   <button className="text-[11px] underline" style={linkStyle}
-                    onClick={() => setActive({ id: `${k}#${f.targets.length}`, key: k, index: f.targets.length, cell: '', confirmed: false })}>+ add another cell</button>
+                    onClick={() => { setActiveCustom(null); setFocus(null); setActive({ id: `${k}#${f.targets.length}`, key: k, index: f.targets.length, cell: '', confirmed: false }); }}>+ add another cell</button>
                 )}
               </div>
             );
           })}
+          <CustomMappingList items={custom} sheets={names} info={customInfo} selecting={activeCustom}
+            onAdd={addCustom} onPatch={patchCustom} onCell={assignCustom} onSelect={selectCustom} onRemove={removeCustom}
+            onShow={m => { setFocus(m.sheet); const a = resolvedCustom(m); if (a) { setTab('grid'); setClicked(a); if (m.sheet === viewSheet) goTo(a); } }} />
         </div>
 
         {/* ── template ── */}
         <div className="rounded-xl p-2 space-y-2 min-w-0" style={card}>
           <div className="flex flex-wrap items-center gap-1.5">
             {sheets.length > 1 && (
-              <select className={input} style={inputStyle} value={sheet} onChange={e => onSheetChange(e.target.value)} aria-label="Worksheet">
-                {sheets.map(s => <option key={s}>{s}</option>)}</select>)}
+              <label className="text-xs flex items-center gap-1" style={linkStyle}>Cover sheet
+                <select className={input} style={inputStyle} value={sheet} onChange={e => onSheetChange(e.target.value)} aria-label="Worksheet">
+                  {sheets.map(s => <option key={s}>{s}</option>)}</select></label>)}
+            {viewSheet !== sheet && <button className={tool} style={inputStyle} onClick={() => { setFocus(null); setActiveCustom(null); }}>Showing {viewSheet} - back to {sheet}</button>}
             <button className={tool} style={{ ...inputStyle, fontWeight: tab === 'grid' ? 700 : 400 }} onClick={() => setTab('grid')}>Cell grid</button>
             <button className={tool} style={{ ...inputStyle, fontWeight: tab === 'print' ? 700 : 400 }} onClick={showPrinted}>As printed</button>
             <span className="mx-1" />
@@ -427,14 +534,14 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
             <button className={tool} style={inputStyle} onClick={() => setFull(f => !f)}>
               {full ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}{full ? 'Exit full screen' : 'Full screen'}</button>
             <span className="ml-auto text-xs font-mono" style={{ color: 'var(--t0)' }} data-testid="cell-ref">
-              {hover ? `${hover}${hoverRows.length ? ` · ${hoverRows.map(nameOf).join(', ')}` : ''}` : clicked ? `Selected ${clicked}` : ''}
+              {hover ? `${hover}${hoverRows.length ? ` · ${hoverNames}` : ''}` : clicked ? `Selected ${clicked}` : ''}
             </span>
           </div>
           {!view && !error && <p className="text-xs p-6 flex items-center gap-2" style={linkStyle}><Loader2 className="w-4 h-4 animate-spin" /> Drawing the template…</p>}
           {view && tab === 'print' && (
             <div className="overflow-auto rounded-lg p-2 space-y-2" style={{ background: '#d1d5db', maxHeight: full ? 'calc(100vh - 190px)' : '66vh' }}>
               {printing && <p className="text-xs p-4" style={{ color: '#111' }}>Drawing the printed page…</p>}
-              {printed?.map((p, i) => <img key={i} src={`data:image/png;base64,${p}`} alt={`Printed page ${i + 1}`} style={{ width: '100%', background: '#fff' }} />)}
+              {printed?.sheet === viewSheet && printed.pages.map((p, i) => <img key={i} src={`data:image/png;base64,${p}`} alt={`Printed page ${i + 1}`} style={{ width: '100%', background: '#fff' }} />)}
             </div>
           )}
           {view && (
@@ -454,11 +561,11 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
                     return h > 0 ? <div key={i} style={{ position: 'absolute', top: view.model.ys[i] * zoom, height: h, width: HEAD_W, borderRight: '1px solid #94a3b8', borderBottom: '1px solid #94a3b8', fontSize: Math.min(11, h), color: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>{i + 1}</div> : null;
                   })}
                 </div>
-                <div style={{ position: 'relative', background: '#fff', cursor: active ? 'crosshair' : 'pointer' }} data-testid="sheet"
+                <div style={{ position: 'relative', background: '#fff', cursor: active || activeCustom ? 'crosshair' : 'pointer' }} data-testid="sheet"
                   onMouseMove={e => { const rc = cellAtPoint(e); setHover(rc ? anchorAt(view, rc[0], rc[1]) : null); }}
                   onMouseLeave={() => setHover(null)}
-                  onClick={e => { const rc = cellAtPoint(e); if (!rc) return; const a = anchorAt(view, rc[0], rc[1]); setClicked(a); if (active) assign(active, a, 'select'); }}
-                  title={hover ? `${hover}${hoverRows.length ? ` - ${hoverRows.map(nameOf).join(', ')}` : ''}` : undefined}>
+                  onClick={e => { const rc = cellAtPoint(e); if (!rc) return; const a = anchorAt(view, rc[0], rc[1]); setClicked(a); if (activeCustom) assignCustom(activeCustom, a); else if (active) assign(active, a, 'select'); }}
+                  title={hover ? `${hover}${hoverRows.length ? ` - ${hoverNames}` : ''}` : undefined}>
                   {/* faint grid so that empty cells can be seen */}
                   <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
                     {view.model.xs.map((x, i) => <div key={`x${i}`} style={{ position: 'absolute', left: x * zoom, top: 0, bottom: 0, borderLeft: '1px dotted #d7dde5' }} />)}
@@ -467,25 +574,26 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
                   <div style={{ width: view.model.width, height: view.model.height, transform: `scale(${zoom})`, transformOrigin: 'top left', position: 'absolute', pointerEvents: 'none' }}>
                     <SheetCells model={view.model} />
                   </div>
-                  {table?.header_row && table.header_row <= view.rows && (
+                  {viewSheet === sheet && table?.header_row && table.header_row <= view.rows && (
                     <div title="Revision table heading row" style={{ position: 'absolute', left: 0, width: view.model.width * zoom, top: view.model.ys[table.header_row - 1] * zoom, height: (view.model.ys[table.header_row] - view.model.ys[table.header_row - 1]) * zoom, border: '1px dashed #7c3aed', pointerEvents: 'none' }} />
                   )}
-                  {Object.entries(shared).map(([cell, rows]) => {
+                  {Object.entries(uses).filter(([key]) => key.startsWith(`${viewSheet}!`) && key.lastIndexOf('!') === viewSheet.length).map(([key, list]) => {
+                    const cell = key.slice(viewSheet.length + 1);
                     const b = boxOf(cell);
                     if (!b) return null;
-                    const states = rows.map(stateOf);
+                    const states = list.map(u => u.state());
                     const st: State = states.includes('conflict') ? 'conflict' : states.includes('invalid') ? 'invalid' : states.includes('confirm') ? 'confirm' : states[0];
-                    const mine = active && rows.some(r => r.key === active.key);
+                    const mine = list.some(u => (active && u.owner === active.key) || u.id === activeCustom);
                     return (
                       <div key={cell} data-mapped={cell} style={{ position: 'absolute', ...b, background: STATE[st].bg, border: `${mine ? 3 : 2}px solid ${STATE[st].color}`, boxSizing: 'border-box', pointerEvents: 'none' }}>
                         <span style={{ position: 'absolute', top: -1, left: -1, background: STATE[st].color, color: '#fff', fontSize: 10, lineHeight: '13px', padding: '0 4px', whiteSpace: 'nowrap', maxWidth: Math.max(60, b.width), overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {cell} · {rows.map(nameOf).join(', ')}
+                          {cell} · {list.map(u => u.name).join(', ')}
                         </span>
                       </div>
                     );
                   })}
-                  {clicked && !shared[clicked] && boxOf(clicked) && <div style={{ position: 'absolute', ...boxOf(clicked)!, border: '2px solid #0f172a', boxSizing: 'border-box', pointerEvents: 'none' }} />}
-                  {hover && boxOf(hover) && <div style={{ position: 'absolute', ...boxOf(hover)!, background: active ? 'rgba(37,99,235,0.2)' : 'rgba(15,23,42,0.07)', outline: active ? '2px solid #2563eb' : '1px solid #475569', pointerEvents: 'none' }} />}
+                  {clicked && !uses[`${viewSheet}!${clicked}`] && boxOf(clicked) && <div style={{ position: 'absolute', ...boxOf(clicked)!, border: '2px solid #0f172a', boxSizing: 'border-box', pointerEvents: 'none' }} />}
+                  {hover && boxOf(hover) && <div style={{ position: 'absolute', ...boxOf(hover)!, background: active || activeCustom ? 'rgba(37,99,235,0.2)' : 'rgba(15,23,42,0.07)', outline: active || activeCustom ? '2px solid #2563eb' : '1px solid #475569', pointerEvents: 'none' }} />}
                 </div>
               </div>
             </div>
@@ -504,18 +612,20 @@ export default function VisualCellMapper<F extends MapField>(props: Props<F>) {
 
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" onClick={() => { setFull(false); onPreview(); }} loading={previewing} disabled={!!previewBlocked}><Eye className="w-3.5 h-3.5" /> Preview Output</Button>
-        <Button size="sm" onClick={() => { setFull(false); onContinue(); }} disabled={!!issues.length || !!summary.pending}>Save Mapping and Continue</Button>
+        <Button size="sm" variant="secondary" onClick={onSave} loading={saving} disabled={!!saveBlocked} title={saveBlocked || undefined}>Save Mapping Configuration</Button>
+        <Button size="sm" onClick={() => { setFull(false); if (!saveBlocked) onSave(); onContinue(); }} disabled={!!issues.length || !!summary.pending}>Save Mapping and Continue</Button>
         {previewBlocked && <span className="text-xs" style={linkStyle}>To preview: {previewBlocked}</span>}
       </div>
+      {(saveNote || saveBlocked) && <p className="text-xs" style={linkStyle} role="status" data-testid="save-note">{saveNote || saveBlocked}</p>}
 
       {ask && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.45)' }}>
           <div className="rounded-2xl p-5 max-w-md space-y-3" style={card} role="dialog" aria-label="Replace cell content">
             <p className="text-sm font-bold" style={{ color: 'var(--t0)' }}>{ask.ref} already has content</p>
-            <p className="text-xs" style={{ color: 'var(--t1)' }}>It holds “{ask.text.replace(/\s+/g, ' ').slice(0, 90)}”. In the generated cover sheet this is replaced by the value of <b>{nameOf(ask.row)}</b>. If it is a label of the template, choose the empty cell beside it instead.</p>
+            <p className="text-xs" style={{ color: 'var(--t1)' }}>It holds “{ask.text.replace(/\s+/g, ' ').slice(0, 90)}”. In the generated cover sheet this is replaced by the value of <b>{ask.label}</b>. If it is a label of the template, choose the empty cell beside it instead.</p>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="secondary" onClick={() => setAsk(null)}>Choose another cell</Button>
-              <Button size="sm" onClick={() => { write(ask.row, { cell: ask.ref, confirmed: true, by: ask.by }); setClicked(ask.ref); setAsk(null); setActive(null); }}>Use {ask.ref}</Button>
+              <Button size="sm" onClick={() => { ask.apply(); setAsk(null); }}>Use {ask.ref}</Button>
             </div>
           </div>
         </div>

@@ -16,6 +16,9 @@ import Badge from '../../ui/Badge';
 import Button from '../../ui/Button';
 import { ModelPreview } from './TemplateCoverSheet';
 import VisualCellMapper from './VisualCellMapper';
+import type { CustomMapping } from './CustomMappingList';
+import { applySavedCustom, applySavedFields, useMappingConfig, type Loaded } from './useMappingConfig';
+import ProjectSelector from '../../ui/ProjectSelector';
 
 // ── types ──────────────────────────────────────────────────────────────────────
 type Level = 'error' | 'warning' | 'info';
@@ -150,6 +153,7 @@ export default function CoversheetBuilder() {
   const [picker, setPicker] = useState<{ key: string; index: number } | null>(null);
   const [clearHistory, setClearHistory] = useState(true);
   const [mappingIssues, setMappingIssues] = useState<string[]>([]);
+  const [custom, setCustom] = useState<CustomMapping[]>([]);
   const mapperRef = useRef<HTMLDivElement>(null);
   const revisionRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
@@ -160,7 +164,7 @@ export default function CoversheetBuilder() {
   useEffect(() => () => Object.values(sigUrls).forEach(u => u && URL.revokeObjectURL(u)), [sigUrls]);
   // stage 7-8
   const [formats, setFormats] = useState({ xlsx: true, pdf: true });
-  const [preview, setPreview] = useState<{ kind: string; model?: any; pages?: PageImg[]; warnings: string[] } | null>(null);
+  const [preview, setPreview] = useState<{ kind: string; model?: any; extra?: { sheet: string; model: any }[]; pages?: PageImg[]; warnings: string[] } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [done, setDone] = useState<{ filename: string; files: string[]; kind: string; warnings: string[]; message: string; pdf_engine: string | null } | null>(null);
@@ -232,7 +236,9 @@ export default function CoversheetBuilder() {
       const fd = new FormData(); fd.append('file', f); fd.append('kind', kind); if (sheet) fd.append('sheet', sheet);
       const r = await api.post<Analysis>('/coversheet/builder/template/analyze', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       setAnalysis(r.data); setTplFile(f);
+      if (kind !== 'excel') setCustom([]);
       if (kind === 'pdf') setFormats({ xlsx: false, pdf: true });
+      return r.data;
     } catch (e: any) { setAnalysis(null); setTplFile(null); setError(errText(e, 'The template could not be analysed.')); }
     finally { setTplBusy(false); }
   }, []);
@@ -264,6 +270,23 @@ export default function CoversheetBuilder() {
     return analysis.kind === 'excel' ? [...mappingIssues, ...p] : p;
   }, [mdl, selected, analysis, vals, sigs, formats, mappingIssues]);
 
+  // the mapping saved for the selected project and this template
+  const restore = async (c: Loaded) => {
+    if (!tplFile || !analysis) return;
+    const a = c.sheet && c.sheet !== analysis.sheet && analysis.sheets?.includes(c.sheet) ? await analyzeTpl(tplFile, 'excel', c.sheet) : analysis;
+    if (!a) return;
+    const check = c.match !== 'file';
+    setAnalysis({ ...a, fields: applySavedFields(a.fields, c.fields, check) });
+    setCustom(applySavedCustom(c.custom, check));
+    setVals(v => ({ ...v, ...Object.fromEntries(Object.entries(c.values || {}).filter(([k, x]) => k in v && x)) }));
+    stale();
+  };
+  const switched = () => {
+    setCustom([]); stale();
+    if (tplFile && analysis?.kind === 'excel') { const sheet = analysis.sheet; setAnalysis(null); analyzeTpl(tplFile, 'excel', sheet); }
+  };
+  const config = useMappingConfig('builder', analysis?.kind === 'excel' ? tplFile : null, !!analysis, restore, switched);
+
   /** the automatic mapping of this template again; the mapper decides what to apply */
   const reanalyse = async () => {
     if (!tplFile || !analysis) return null;
@@ -289,7 +312,7 @@ export default function CoversheetBuilder() {
     const fd = new FormData();
     fd.append('file', tplFile!);
     fd.append('data', JSON.stringify({ extraction_id: mdl!.extraction_id, record_id: selectedId, number_source: useClient ? 'client' : 'own', sheet: analysis?.sheet, mapping: analysis!.fields,
-      values: vals, clear_history: clearHistory, formats: [formats.xlsx && 'xlsx', formats.pdf && 'pdf'].filter(Boolean) }));
+      custom_mappings: analysis?.kind === 'excel' ? custom : [], values: vals, clear_history: clearHistory, formats: [formats.xlsx && 'xlsx', formats.pdf && 'pdf'].filter(Boolean) }));
     for (const k of SIG_KEYS) if (sigs[k]) fd.append(k, sigs[k]!);
     return fd;
   };
@@ -297,7 +320,7 @@ export default function CoversheetBuilder() {
     setPreviewing(true); setError(null);
     try {
       const r = await api.post('/coversheet/builder/preview', formData(), { headers: { 'Content-Type': 'multipart/form-data' } });
-      setPreview({ kind: r.data.kind, model: r.data.model, pages: r.data.pages, warnings: r.data.warnings || [] });
+      setPreview({ kind: r.data.kind, model: r.data.model, extra: r.data.extra_sheets || [], pages: r.data.pages, warnings: r.data.warnings || [] });
     } catch (e: any) { setPreview(null); setError(errText(e, 'Preview failed.')); }
     finally { setPreviewing(false); }
   };
@@ -308,7 +331,7 @@ export default function CoversheetBuilder() {
       setDone(r.data);
     } catch (e: any) { setError(errText(e, 'Generation failed.')); }
     finally { setGenerating(false); }
-  }, [tplFile, mdl, selectedId, analysis, vals, clearHistory, formats, sigs, useClient]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tplFile, mdl, selectedId, analysis, custom, vals, clearHistory, formats, sigs, useClient]); // eslint-disable-line react-hooks/exhaustive-deps
   const onGenerate = () => { if (problems.length) return; runGenerate(); };
   const download = async (kind?: string) => {
     try {
@@ -472,6 +495,7 @@ export default function CoversheetBuilder() {
           {analysis.notes?.map(n => <p key={n} className="text-xs flex gap-1.5" style={{ color: 'var(--gold)' }}><AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{n}</p>)}
           {analysis.kind === 'excel' && tplFile ? (
             <div ref={mapperRef} className="space-y-2">
+              <ProjectSelector />
               <p className="text-xs" style={{ color: 'var(--t2)' }}>Press <b>Select Cell</b> beside a field, then click the cell on the template. Only confirmed cells are written; you can also type a cell address (or a range like C20:E22 for a signature).</p>
               <VisualCellMapper
                 file={tplFile} sheet={analysis.sheet!} sheets={analysis.sheets || []} onSheetChange={s => analyzeTpl(tplFile, 'excel', s)}
@@ -482,6 +506,10 @@ export default function CoversheetBuilder() {
                 previewBlocked={problems[0] || ''} previewing={previewing}
                 onContinue={() => revisionRef.current?.scrollIntoView({ behavior: 'smooth' })}
                 onIssues={setMappingIssues}
+                custom={custom} onCustomChange={next => { setCustom(next); stale(); }}
+                onSave={() => config.save({ sheet: analysis.sheet!, fields: analysis.fields, custom, values: vals })}
+                saving={config.saving} saveNote={config.note}
+                saveBlocked={config.project ? '' : 'Select a project above to save this mapping configuration.'}
               />
             </div>
           ) : (<>
@@ -613,6 +641,11 @@ export default function CoversheetBuilder() {
         {preview && (<>
           {preview.warnings.map(w => <p key={w} className="text-xs flex gap-1.5" style={{ color: 'var(--gold)' }}><AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />{w}</p>)}
           {preview.kind === 'excel' && preview.model && <ModelPreview model={preview.model} />}
+          {preview.kind === 'excel' && preview.extra?.map(x => (
+            <div key={x.sheet} className="space-y-1">
+              <p className="text-xs" style={{ color: 'var(--t2)' }}>Worksheet {x.sheet} (has custom mappings)</p>
+              <ModelPreview model={x.model} />
+            </div>))}
           {preview.kind === 'pdf' && preview.pages?.map(p => (
             <img key={p.page} src={`data:image/png;base64,${p.png}`} alt={`Preview page ${p.page}`} className="w-full rounded-lg" style={{ border: '1px solid var(--b2)' }} />))}
         </>)}

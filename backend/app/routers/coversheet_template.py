@@ -1,9 +1,9 @@
 """
 Coversheet Generator - "Use Uploaded Excel Coversheet Template" workflow.
 
-Separate from routers/coversheet.py (the existing iEZ workflow is untouched). Stateless apart from the
-last-generated download cache: the browser sends the template with every call and keeps the confirmed
-field mapping for the browser session only.
+Separate from routers/coversheet.py (the existing iEZ workflow is untouched). The browser sends the template with
+every call. The field mapping and custom mappings are kept for the browser session, and saved per project and
+template when the engineer presses "Save Mapping Configuration" (/config).
 
     MDL           -> WHAT to generate   (document number + description, read server-side, never from the browser)
     template      -> HOW it looks       (layout, logos, merges, formulas, protection, print setup)
@@ -26,12 +26,13 @@ from ..auth.models import User
 from ..deps import get_current_user, get_db
 from ..services import document_registry as _registry
 from ..services import mdl_service
+from ..services import cover_mapping_store as mapping_store
 
 import sys
 sys.path.insert(0, '/app')
 from utils.coversheet_template_analyzer import TemplateError, analyze
 from utils.coversheet_excel_fill import FillError, fill_template, validate_mapping
-from utils.coversheet_render import RenderError, render_pdf, sheet_model
+from utils.coversheet_render import RenderError, render_pdf_sheets, sheet_model
 from utils.coversheet_mapping_view import printed_view, template_view
 
 router = APIRouter(prefix="/coversheet/template", tags=["Cover Sheet - Uploaded Template"])
@@ -122,6 +123,44 @@ async def view_printed(file: UploadFile = File(...), sheet: str = Form(...),
         raise HTTPException(422, str(exc))
 
 
+def _extra_sheets(body: dict) -> list[str]:
+    """Worksheets besides the cover sheet that custom mappings write to (their names were checked while filling)."""
+    custom = body.get("custom_mappings") or []
+    return list(dict.fromkeys(str(m.get("sheet")) for m in custom if m.get("sheet") and m.get("sheet") != body.get("sheet")))
+
+
+def _fill(tb: bytes, body: dict, values: dict):
+    return fill_template(tb, body.get("sheet", ""), body.get("mapping") or {}, values, bool(body.get("clear_history", True)),
+                         custom=body.get("custom_mappings") or [], explicit_mapping=True)
+
+
+@router.post("/config")
+async def save_config(file: UploadFile = File(...), data: str = Form(...),
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the standard and custom mappings of this template for the project. The template itself is not stored."""
+    tb = await _read_for_view(file)
+    body = _json(data)
+    try:
+        pid = _registry.normalize_project_id(body.get("project_id") or "")
+        row = mapping_store.save(db, pid, str(body.get("workflow") or ""), tb, file.filename or "template.xlsx",
+                                 body.get("config") or {}, current_user.username)
+    except (_registry.RegistryError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    return {"saved": True, "updated_at": row.updated_at.isoformat() + "Z", "template_name": row.template_name}
+
+
+@router.post("/config/load")
+async def load_config(file: UploadFile = File(...), project_id: str = Form(...), workflow: str = Form(...),
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The mapping saved earlier for this template in this project, if any."""
+    tb = await _read_for_view(file)
+    try:
+        pid = _registry.normalize_project_id(project_id)
+    except _registry.RegistryError as exc:
+        raise HTTPException(400, str(exc))
+    return {"config": mapping_store.find(db, pid, workflow, tb, file.filename or "template.xlsx")}
+
+
 def _values(body: dict, record: Optional[dict]) -> dict:
     v = {k: str(body.get("values", {}).get(k, "") or "").strip()
          for k in ("revision", "date", "prepared_by", "checked_by", "approved_by")}
@@ -140,12 +179,12 @@ async def preview(file: UploadFile = File(...), data: str = Form(...),
     record = _resolve_records(db, body, limit=1)[0]
     values = _values(body, record)
     try:
-        out, warnings = await run_in_threadpool(fill_template, tb, body.get("sheet", ""), body.get("mapping") or {},
-                                                values, bool(body.get("clear_history", True)))
+        out, warnings = await run_in_threadpool(_fill, tb, body, values)
         model = await run_in_threadpool(sheet_model, out, body["sheet"], tb)
+        extra = [{"sheet": s, "model": await run_in_threadpool(sheet_model, out, s, tb)} for s in _extra_sheets(body)]
     except (FillError, TemplateError, RenderError) as exc:
         raise HTTPException(422, str(exc))
-    return {"model": model, "warnings": warnings, "document_number": record["document_number"]}
+    return {"model": model, "extra_sheets": extra, "warnings": warnings, "document_number": record["document_number"]}
 
 
 def _resolve_records(db: Session, body: dict, limit: int = MAX_DOCUMENTS) -> list[dict]:
@@ -186,8 +225,6 @@ async def generate(file: UploadFile = File(...), data: str = Form(...),
     formats = [f for f in (body.get("formats") or ["xlsx"]) if f in ("xlsx", "pdf")] or ["xlsx"]
     records = _resolve_records(db, body)
     sheet = body.get("sheet", "")
-    mapping = body.get("mapping") or {}
-    clear = bool(body.get("clear_history", True))
 
     files: dict[str, bytes] = {}
     warnings: list[str] = []
@@ -196,11 +233,11 @@ async def generate(file: UploadFile = File(...), data: str = Form(...),
         values = _values(body, rec)
         base = f"{safe_name(rec['document_number'])}_Coversheet"
         try:
-            out, w = await run_in_threadpool(fill_template, tb, sheet, mapping, values, clear)
+            out, w = await run_in_threadpool(_fill, tb, body, values)
             if "xlsx" in formats:
                 files[f"{base}.xlsx"] = out
             if "pdf" in formats:
-                pdf, engine = await run_in_threadpool(render_pdf, out, sheet, tb)
+                pdf, engine = await run_in_threadpool(render_pdf_sheets, out, [sheet, *_extra_sheets(body)], tb)
                 files[f"{base}.pdf"] = pdf
         except (FillError, TemplateError, RenderError) as exc:
             raise HTTPException(422, f"{rec['document_number']}: {exc}")

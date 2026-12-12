@@ -28,7 +28,6 @@ from .coversheet_excel_fill import FillError, fill_template
 from .coversheet_layout import col_width_px, row_height_px
 from .coversheet_template_analyzer import (TemplateError, Sheet, _EXACT, _find_table, _first_line, _rc,
                                            _value_cell_for_label, analyze, norm)
-from .workbook_assembly import restore_template_fidelity
 
 # key, label, required mapping, kind, value source
 FIELD_DEFS = [
@@ -194,25 +193,13 @@ def confirmed(fm: Optional[dict]) -> list[dict]:
 
 
 def fill_excel(template: bytes, sheet: str, mapping: dict, values: dict, signatures: dict[str, bytes],
-               clear_history: bool = True) -> tuple[bytes, list[str]]:
+               clear_history: bool = True, custom: Optional[list] = None) -> tuple[bytes, list[str]]:
     lm, lv = _legacy(mapping, values)
-    out, warnings = fill_template(template, sheet, lm, lv, clear_history)
-
-    desc_targets = confirmed(mapping.get("document_description"))
+    # the separate Document Description is one more mapped value: same checks as every other one
     desc = str(values.get("document_description", "") or "").strip()
-    if desc_targets and desc:
-        wb = openpyxl.load_workbook(io.BytesIO(out))
-        ws = wb[sheet]
-        sh = Sheet(ws)
-        for t in desc_targets:
-            r, c = _rc(t["cell"])
-            cell = ws.cell(*sh.anchor_of(r, c))
-            if isinstance(cell.value, str) and cell.value.startswith("="):
-                raise FillError(f"Cell {cell.coordinate} contains a formula and cannot receive the description.")
-            cell.value = desc
-        buf = io.BytesIO()
-        wb.save(buf)
-        out = restore_template_fidelity(buf.getvalue(), template, [sheet])
+    described = [{"name": "Document Description", "sheet": sheet, "cell": t["cell"], "value": desc}
+                 for t in confirmed(mapping.get("document_description"))] if desc else []
+    out, warnings = fill_template(template, sheet, lm, lv, clear_history, custom=described + list(custom or []), explicit_mapping=True)
 
     items = []
     for key in SIGNATURES:

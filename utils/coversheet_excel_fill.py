@@ -8,6 +8,10 @@ Populate an uploaded coversheet template.
 Only cells named by a CONFIRMED mapping are written, and only their value: cell styles, merges,
 images, print settings and protection stay exactly as the template has them. The uploaded bytes are
 never modified (a new workbook is built from a copy).
+
+A cell that holds a formula is written only when the engineer mapped it (`explicit_mapping=True`, the
+mapping screens): the formula of that one cell is replaced by the value. Automatic use of a template
+(no engineer looking at the mapping) still refuses formula cells.
 """
 from __future__ import annotations
 
@@ -17,10 +21,12 @@ import re
 from typing import Optional
 
 import openpyxl
+from openpyxl.utils import range_boundaries
 
 from .coversheet_template_analyzer import (FIELDS, FIELD_LABELS, NUMBER_PARTS, PART_LABELS, Sheet, TemplateError,
                                            _find_table, _rc, detect_date_format)
 from .cover_colours import black_borders
+from .coversheet_custom import anchor, clean_mappings
 from .workbook_assembly import restore_template_fidelity
 
 
@@ -71,11 +77,21 @@ def _date_pattern_for(ws, cell, sh: Sheet, table) -> tuple[str, bool]:
 
 
 # ── writing ──────────────────────────────────────────────────────────────────
-def _writable(ws, sh: Sheet, coord: str):
+def formula_text(value) -> Optional[str]:
+    """The formula a cell value stands for (ordinary, array or data-table formula), else None."""
+    if isinstance(value, str):
+        return value if value.startswith("=") else None
+    kind = type(value).__name__
+    if kind == "ArrayFormula":
+        return str(value.text or "=")
+    return "=TABLE()" if kind == "DataTableFormula" else None
+
+
+def _writable(ws, sh: Sheet, coord: str, replace_formula: bool = False):
     r, c = _rc(coord)
     ar, ac = sh.anchor_of(r, c)
     cell = ws.cell(ar, ac)
-    if isinstance(cell.value, str) and cell.value.startswith("="):
+    if not replace_formula and formula_text(cell.value):
         raise FillError(f"Cell {cell.coordinate} contains a formula and cannot receive a value. "
                         "Choose a different cell in the field mapping.")
     return cell
@@ -83,7 +99,7 @@ def _writable(ws, sh: Sheet, coord: str):
 
 def _typed(existing, text: str):
     """Keep numeric cells numeric (so number formats keep working); everything else is text."""
-    if isinstance(existing, (int, float)) and not isinstance(existing, bool) and re.fullmatch(r"-?[1-9]\d*|0", text or ""):
+    if isinstance(existing, (int, float)) and not isinstance(existing, bool) and re.fullmatch(r"-?[1-9]\d{0,14}|0", text or ""):
         return int(text)
     return text
 
@@ -131,9 +147,40 @@ def validate_mapping(mapping: dict, values: dict) -> list[str]:
     return problems
 
 
+def _check_conflicts(wb, sheet_name: str, mapping: dict, values: dict, custom: list[dict]) -> None:
+    """Two different mappings must not write one cell (or one merged range): nothing wins by processing order."""
+    taken: dict[tuple, list[str]] = {}
+    sheets: dict = {}
+
+    def claim(sheet, cell, label):
+        names = taken.setdefault((sheet, anchor(sheets, wb, sheet, cell)), [])
+        if label not in names:
+            names.append(label)
+
+    for f in FIELDS:
+        fm = mapping.get(f) or {}
+        if fm.get("skipped") or not str(values.get(f, "") or "").strip():
+            continue
+        for t in confirmed_targets(fm):
+            claim(sheet_name, t["cell"], FIELD_LABELS[f])
+        for key, part in confirmed_parts(fm).items():
+            claim(sheet_name, part["cell"], f"{FIELD_LABELS[f]} - {PART_LABELS.get(key, key)}")
+    for i, m in enumerate(custom):
+        claim(m["sheet"], m["cell"], m["name"] if m["name"] not in [x["name"] for x in custom[:i]] else f"{m['name']} ({i + 1})")
+    for (sheet, cell), names in taken.items():
+        if len(names) > 1:
+            raise FillError(f"Mapping conflict: {' and '.join(names)} are mapped to the same cell {cell} on sheet '{sheet}'. "
+                            "Change or remove one of them.")
+
+
 def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values: dict,
-                  clear_history: bool = True) -> tuple[bytes, list[str]]:
-    """-> (xlsx bytes containing the populated coversheet sheet, warnings)."""
+                  clear_history: bool = True, *, custom: Optional[list] = None,
+                  explicit_mapping: bool = False) -> tuple[bytes, list[str]]:
+    """
+    -> (xlsx bytes containing the populated coversheet sheet, warnings).
+    `custom`: user-defined {"name", "sheet", "cell", "value"} mappings (always explicit).
+    `explicit_mapping`: the engineer has the mapping on screen - mapped formula cells are replaced and clashes are refused.
+    """
     problems = validate_mapping(mapping, values)
     if problems:
         raise FillError(" ".join(problems))
@@ -148,10 +195,28 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
     table = _find_table(sh)
     warnings: list[str] = []
     written: set[tuple[int, int]] = set()
+    try:
+        custom = clean_mappings(custom, wb, sheet_name)
+    except ValueError as exc:
+        raise FillError(str(exc))
+    if explicit_mapping or custom:
+        _check_conflicts(wb, sheet_name, mapping, values, custom)
 
-    def put(cell, value):
-        cell.value = value
-        written.add((cell.row, cell.column))
+    def put(cell, value, note: bool = True):
+        old = formula_text(cell.value)
+        if old and note:
+            warnings.append(f"{cell.parent.title}!{cell.coordinate} held the formula {old[:60]}: it is replaced by the mapped value.")
+        try:
+            cell.value = value
+        except Exception:
+            raise FillError(f"The value for {cell.coordinate} has characters that Excel cannot store.")
+        if isinstance(value, str) and value.startswith("="):
+            cell.data_type = "s"                             # what was typed is text, never a formula
+        if cell.parent is ws:
+            written.add((cell.row, cell.column))
+
+    def target(coord):
+        return _writable(ws, sh, coord, explicit_mapping)
 
     # document number: single cell(s) and/or the Job | Project | Code | Serial boxes
     fm = mapping["document_number"]
@@ -159,8 +224,7 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
     if not number:
         raise FillError("The document number is missing - select a document from the MDL.")
     for t in confirmed_targets(fm):
-        cell = _writable(ws, sh, t["cell"])
-        put(cell, number)
+        put(target(t["cell"]), number)
     parts = confirmed_parts(fm)
     if parts:
         split = split_for_boxes(number)
@@ -170,7 +234,8 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
                 "splits the number over separate boxes. Map the document number to a single cell instead.")
         for key in NUMBER_PARTS:
             if key in parts:                     # an empty part also replaces whatever the template had in the box
-                put(_writable(ws, sh, parts[key]["cell"]), _typed(ws[parts[key]["cell"]].value, split[key]) or None)
+                cell = target(parts[key]["cell"])
+                put(cell, _typed(cell.value, split[key]) or None)
         if not split["job_no"] and "job_no" in parts:
             warnings.append(f"The document number '{number}' has no job number: the Job No. box is left empty.")
         missing = [PART_LABELS[k] for k in NUMBER_PARTS if k not in parts]
@@ -182,8 +247,8 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
     if not title:
         raise FillError("The document description is missing - select a document from the MDL.")
     for t in confirmed_targets(mapping["document_description"]):
-        cell = _writable(ws, sh, t["cell"])
-        if t.get("mode") == "after_label" and isinstance(cell.value, str):
+        cell = target(t["cell"])
+        if t.get("mode") == "after_label" and isinstance(cell.value, str) and not formula_text(cell.value):
             lines = cell.value.split("\n")
             keep = [lines[0]]
             for ln in lines[1:]:
@@ -201,20 +266,19 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
         if fmap.get("skipped") or not val:
             continue
         for t in confirmed_targets(fmap):
-            cell = _writable(ws, sh, t["cell"])
+            cell = target(t["cell"])
             put(cell, _typed(cell.value, val) if f == "revision" else val)
 
     fmap = mapping.get("date") or {}
     if values.get("date") and not fmap.get("skipped"):
         d = parse_date(values["date"])
         for t in confirmed_targets(fmap):
-            cell = _writable(ws, sh, t["cell"])
+            cell = target(t["cell"])
             pattern, native = _date_pattern_for(ws, cell, sh, table)
-            if native:
-                cell.value = _dt.datetime(d.year, d.month, d.day)
+            if native or (formula_text(cell.value) and detect_date_format(cell)):      # a date-formatted formula cell gets a date
+                put(cell, _dt.datetime(d.year, d.month, d.day))
                 if cell.number_format in ("General", "@"):
                     cell.number_format = pattern
-                written.add((cell.row, cell.column))
             else:
                 put(cell, format_date(d, pattern))
 
@@ -238,23 +302,38 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
             if old:
                 warnings.append(f"The revision description '{old}' is a template value and was kept - edit it in the Excel file if needed.")
 
+    # user-defined mappings last: a value the engineer entered is never cleared with the template's history
+    sheets = {sheet_name: sh}
+    for m in custom:
+        other = wb[m["sheet"]]
+        if m["sheet"] not in sheets:
+            sheets[m["sheet"]] = Sheet(other)
+        cell = _writable(other, sheets[m["sheet"]], m["cell"], True)
+        put(cell, _typed(cell.value, m["value"]))
+        area = other.print_area
+        if area and not _inside(area, cell.row, cell.column):
+            warnings.append(f"{m['name']}: {m['sheet']}!{cell.coordinate} is outside the print area, so it is not printed or previewed.")
+
     # formulas that read cells we changed can only be recalculated by Excel
     changed = {openpyxl.utils.get_column_letter(c) + str(r) for (r, c) in written}
     deps = _formulas_reading(ws, changed)
     if deps:
         warnings.append("Formulas in " + ", ".join(sorted(deps)[:6]) + " depend on filled cells; Excel recalculates them when the file is opened.")
 
-    keep_all = _references_other_sheets(ws)
+    keep = [ws.title] + [s.title for s in wb.worksheets if s.title != ws.title and s.title in {m["sheet"] for m in custom}]
+    keep_all = any(_references_other_sheets(wb[n]) for n in keep)
     if not keep_all:
         for other in list(wb.worksheets):
-            if other.title != ws.title:
+            if other.title not in keep:
                 wb.remove(other)
         for name in list(wb.defined_names.keys()):
             dn = wb.defined_names[name]
-            if dn.attr_text and "!" in dn.attr_text and ws.title not in dn.attr_text:
+            if dn.attr_text and "!" in dn.attr_text and not any(n in dn.attr_text for n in keep):
                 del wb.defined_names[name]
     else:
         warnings.append("The coversheet formulas use other sheets, so the whole workbook was kept.")
+    if len(keep) > 1:
+        warnings.append(f"The file also holds {', '.join(keep[1:])}, because custom mappings write there.")
     wb.active = wb.worksheets.index(ws)
     for s in wb.worksheets:
         s.sheet_view.tabSelected = s.title == ws.title
@@ -263,7 +342,7 @@ def fill_template(template_bytes: bytes, sheet_name: str, mapping: dict, values:
     black_borders(ws)                                        # every cover sheet line is black
     buf = io.BytesIO()
     wb.save(buf)
-    out = restore_template_fidelity(buf.getvalue(), template_bytes, [ws.title])
+    out = restore_template_fidelity(buf.getvalue(), template_bytes, keep)
     return out, warnings
 
 
@@ -277,6 +356,14 @@ def _formulas_reading(ws, changed: set[str]) -> set[str]:
                 if any(f"{a}{b}" in changed for a, b in refs):
                     hits.add(cl.coordinate)
     return hits
+
+
+def _inside(area: str, row: int, col: int) -> bool:
+    for part in str(area).split(","):
+        c1, r1, c2, r2 = range_boundaries(part.split("!")[-1].replace("$", ""))
+        if (r1 or 1) <= row <= (r2 or row) and (c1 or 1) <= col <= (c2 or col):
+            return True
+    return False
 
 
 def _references_other_sheets(ws) -> bool:

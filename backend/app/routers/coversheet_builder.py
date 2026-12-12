@@ -40,7 +40,7 @@ from utils import coversheet_mdl_extract as MX
 from utils.coversheet_builder import FIELD_DEFS, SIGNATURES, TEXT_KEYS, analyze_excel, confirmed, fill_excel, placed
 from utils.coversheet_excel_fill import FillError, parse_date
 from utils.coversheet_pdf_template import PdfTemplateError, analyze_pdf, fill_pdf, render_pages
-from utils.coversheet_render import RenderError, render_pdf, sheet_model
+from utils.coversheet_render import RenderError, render_pdf_sheets, sheet_model
 from utils.coversheet_template_analyzer import TemplateError
 
 router = APIRouter(prefix="/coversheet/builder", tags=["Cover Sheet - Builder (MDL + Excel/PDF template)"])
@@ -250,6 +250,12 @@ def _resolve(user_id, body: dict) -> tuple[dict, dict]:
     return rec, {"duplicate": counts.get(rec["document_number"].strip().lower(), 0) > 1}
 
 
+def _extra_sheets(body: dict, sheet: str) -> list[str]:
+    """Worksheets besides the cover sheet that custom mappings write to (their names were checked while filling)."""
+    custom = body.get("custom_mappings") or []
+    return list(dict.fromkeys(str(m.get("sheet")) for m in custom if m.get("sheet") and m.get("sheet") != sheet))
+
+
 def _check(kind: str, mapping: dict, values: dict, sigs: dict[str, bytes]) -> list[str]:
     """Problems that stop generation (nothing is generated silently with missing or unplaced information)."""
     label = {k: l for k, l, *_ in FIELD_DEFS}
@@ -326,7 +332,8 @@ async def _build(user, file, data, sig_p, sig_c, sig_a, for_preview: bool):
     try:
         if kind == "excel":
             sheet = body.get("sheet") or ""
-            out, w = await run_in_threadpool(fill_excel, template, sheet, mapping, values, sigs, bool(body.get("clear_history", True)))
+            out, w = await run_in_threadpool(fill_excel, template, sheet, mapping, values, sigs, bool(body.get("clear_history", True)),
+                                             body.get("custom_mappings") or [])
             return kind, rec, out, sheet, template, warnings + w
         out, w = await run_in_threadpool(fill_pdf, template, mapping, _pdf_date(values), sigs)
         return kind, rec, out, None, template, warnings + w
@@ -342,7 +349,9 @@ async def preview(file: UploadFile = File(...), data: str = Form(...),
     try:
         if kind == "excel":
             model = await run_in_threadpool(sheet_model, out, sheet, template)
-            return {"kind": kind, "model": model, "warnings": warnings, "document_number": rec["document_number"]}
+            custom = json.loads(data)
+            extra = [{"sheet": s, "model": await run_in_threadpool(sheet_model, out, s, template)} for s in _extra_sheets(custom, sheet)]
+            return {"kind": kind, "model": model, "extra_sheets": extra, "warnings": warnings, "document_number": rec["document_number"]}
         pages = await run_in_threadpool(render_pages, out, 1.5)
         return {"kind": kind, "pages": pages, "warnings": warnings, "document_number": rec["document_number"]}
     except (RenderError, PdfTemplateError) as exc:
@@ -364,7 +373,7 @@ async def generate(file: UploadFile = File(...), data: str = Form(...),
             files[f"{base}.xlsx"] = out
         if "pdf" in formats:
             try:
-                pdf, engine = await run_in_threadpool(render_pdf, out, sheet, template)
+                pdf, engine = await run_in_threadpool(render_pdf_sheets, out, [sheet, *_extra_sheets(body, sheet)], template)
             except RenderError as exc:
                 raise HTTPException(422, str(exc))
             files[f"{base}.pdf"] = pdf

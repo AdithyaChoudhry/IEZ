@@ -23,7 +23,7 @@ from openpyxl.worksheet.page import PageMargins
 from openpyxl.worksheet.pagebreak import ColBreak, RowBreak
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from utils.workbook_assembly import _sheet_paths
+from utils.workbook_assembly import _sheet_paths, restore_template_fidelity
 
 PAPER = {"A3": 8, "A4": 9}
 
@@ -82,7 +82,7 @@ def prepare_cover(cover: bytes) -> bytes:
     ws.print_options.horizontalCentered = True
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    return restore_template_fidelity(buf.getvalue(), cover, [ws.title])      # drawn shapes and header / footer
 
 
 def set_cover_page_total(ws, total: int) -> bool:

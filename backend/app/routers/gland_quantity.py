@@ -15,6 +15,7 @@ import uuid
 from typing import Optional
 
 from utils.xlsx_trim import trim_empty_tail
+from functools import partial
 from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
@@ -135,11 +136,12 @@ async def generated_analyze(
         logger.exception("Gland quantity generation failed")
         _bad("The cable gland quantity could not be generated. Please check the generated Cable Schedule and try again.",
              status.HTTP_500_INTERNAL_SERVER_ERROR)
-    from .deliverables import finalize                     # centralised cover sheet + the Excel / PDF downloads
-    xlsx, fname, cover = await run_in_threadpool(finalize, current_user.id, "gland_quantity", project_id, xlsx, "Gland_Quantity_Report.xlsx")
+    from .deliverables import finalize                     # Excel / PDF downloads; this report has no cover sheet
+    xlsx, fname, _ = await run_in_threadpool(partial(finalize, current_user.id, "gland_quantity", project_id, xlsx,
+                                                     "Gland_Quantity_Report.xlsx", with_cover=False))
     gland_cache[f"{current_user.id}_gland"] = {"bytes": xlsx, "filename": fname}
     out = _public(p)
-    out["filename"], out["cover"] = fname, cover
+    out["filename"] = fname
     out["source"] = _generated_source(g)
     return out
 

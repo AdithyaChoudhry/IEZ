@@ -133,13 +133,15 @@ def _sheet_drawings(z: zipfile.ZipFile) -> dict[str, str]:
     return out
 
 
-def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str]) -> bytes:
+def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str],
+                              source_names: Optional[dict] = None) -> bytes:
     """
     For each sheet in `sheet_names` that has a drawing in BOTH the template and the output, replace the
     output's drawing XML by the template's and copy the pictures it references. A template drawing with shapes (the
     wires and boxes of a loop diagram) that openpyxl dropped altogether is put back on its sheet. Anything unexpected
     (charts/other relationships, missing parts, a result that does not load) leaves that sheet - or the whole
     workbook - exactly as openpyxl wrote it, so this step can never make the output worse.
+    `source_names`: {output sheet: template sheet} for a sheet that was copied under another name.
     """
     try:
         zt = zipfile.ZipFile(io.BytesIO(template_bytes))
@@ -149,14 +151,23 @@ def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_nam
         add: dict[str, bytes] = {}
         overrides: list[str] = []                         # drawing parts the output did not have
         o_sheets = _sheet_paths(zo)
-        n_media = 0
+        taken = set(zo.namelist())                        # the output may hold parts restored by an earlier call
+
+        def unused(pattern: str) -> str:
+            i = 1
+            while pattern.format(i) in taken:
+                i += 1
+            taken.add(pattern.format(i))
+            return pattern.format(i)
+
         for name in sheet_names:
-            if name not in t_dr:
+            source = (source_names or {}).get(name, name)
+            if source not in t_dr:
                 continue
-            t_part, dropped = t_dr[name], name not in o_dr
+            t_part, dropped = t_dr[source], name not in o_dr
             if dropped and (name not in o_sheets or not _SHAPES.search(zt.read(t_part))):
                 continue                                  # no such sheet, or pictures only (openpyxl keeps those)
-            o_part = f"xl/drawings/restored_drawing{len(overrides) + 1}.xml" if dropped else o_dr[name]
+            o_part = unused("xl/drawings/restored_drawing{}.xml") if dropped else o_dr[name]
             t_rels_path = posixpath.join(posixpath.dirname(t_part), "_rels", posixpath.basename(t_part) + ".rels")
             rel_xml = ET.fromstring(zt.read(t_rels_path)) if t_rels_path in zt.namelist() else ET.Element(f"{{{_NS_REL}}}Relationships")
             if any(r.get("Type") != _T_IMAGE for r in rel_xml):
@@ -168,9 +179,8 @@ def restore_template_drawings(out_bytes: bytes, template_bytes: bytes, sheet_nam
                 if src not in zt.namelist():
                     ok = False
                     break
-                n_media += 1
                 ext = posixpath.splitext(src)[1]
-                dst = f"xl/media/restored_{n_media}{ext}"
+                dst = unused("xl/media/restored_{}" + ext)
                 add[dst] = zt.read(src)
                 ET.SubElement(new_rels, f"{{{_NS_REL}}}Relationship", {"Id": r.get("Id"), "Type": _T_IMAGE, "Target": "/" + dst})
             if not ok:
@@ -241,7 +251,8 @@ def _sheet_paths(z: zipfile.ZipFile) -> dict[str, str]:
 _HF = re.compile(r"<headerFooter\b[^>]*?(?:/>|>.*?</headerFooter>)", re.S)
 
 
-def restore_template_header_footer(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str]) -> bytes:
+def restore_template_header_footer(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str],
+                                   source_names: Optional[dict] = None) -> bytes:
     """openpyxl silently drops header/footer text it cannot parse (e.g. a bare 'Page &P'). Copy the template's
     <headerFooter> element back for each named sheet when the output's differs. Never raises."""
     try:
@@ -249,9 +260,10 @@ def restore_template_header_footer(out_bytes: bytes, template_bytes: bytes, shee
         tp, op = _sheet_paths(zt), _sheet_paths(zo)
         replace: dict[str, bytes] = {}
         for name in sheet_names:
-            if name not in tp or name not in op:
+            source = (source_names or {}).get(name, name)
+            if source not in tp or name not in op:
                 continue
-            t_xml = zt.read(tp[name]).decode("utf-8")
+            t_xml = zt.read(tp[source]).decode("utf-8")
             o_xml = zo.read(op[name]).decode("utf-8")
             t_hf = _HF.search(t_xml)
             if not t_hf:
@@ -281,8 +293,9 @@ def restore_template_header_footer(out_bytes: bytes, template_bytes: bytes, shee
 
 
 def restore_template_fidelity(out_bytes: bytes, template_bytes: bytes, sheet_names: list[str],
-                              skip_drawings: Optional[set] = None) -> bytes:
+                              skip_drawings: Optional[set] = None, source_names: Optional[dict] = None) -> bytes:
     """Everything openpyxl cannot round-trip for the untouched template sheets: drawings, then header/footer.
     `skip_drawings`: sheets whose picture was deliberately re-positioned (standard header logo) - keep openpyxl's."""
-    out_bytes = restore_template_drawings(out_bytes, template_bytes, [n for n in sheet_names if n not in (skip_drawings or set())])
-    return restore_template_header_footer(out_bytes, template_bytes, sheet_names)
+    out_bytes = restore_template_drawings(out_bytes, template_bytes, [n for n in sheet_names if n not in (skip_drawings or set())],
+                                          source_names)
+    return restore_template_header_footer(out_bytes, template_bytes, sheet_names, source_names)

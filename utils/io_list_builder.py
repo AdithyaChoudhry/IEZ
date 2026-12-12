@@ -28,7 +28,7 @@ from utils.io_list_document import (ABBR_SHEET, BASIS_SHEET, TOC_SHEET, apply_fr
 from utils.io_list_pagination import PaginationUnavailable, combine, page_sizes, render_sections, size_name, visible_sheets
 from utils.io_list_print import prepare_cover, set_cover_page_total, store_formula_results
 from utils.io_summary import build_io_summary, summary_diagnostics, summary_totals
-from utils.workbook_assembly import IO_SUMMARY_SHEET, WITH_SUMMARY, normalize_mode
+from utils.workbook_assembly import IO_SUMMARY_SHEET, WITH_SUMMARY, normalize_mode, restore_template_fidelity
 
 IO_LIST_SHEET = "IO List"
 SECTION_LABELS = {"cover": "Cover Sheet", "toc": "Table of Contents", "abbr": "Abbreviation", "basis": "IO Basis", "iolist": "I/O List",
@@ -161,7 +161,10 @@ def build_io_list_document(df: pd.DataFrame, selected_columns: list, filters: Op
             results = {TOC_SHEET: {toc_rows(wb[TOC_SHEET])["total"]: total}}
             if totals:
                 results[IO_SUMMARY_SHEET] = totals
-            candidate = store_formula_results(workbook_to_bytes(wb), results)
+            saved = workbook_to_bytes(wb)
+            if cover_name:                              # saving again drops the cover's drawn shapes and header / footer
+                saved = restore_template_fidelity(saved, base, [cover_name])
+            candidate = store_formula_results(saved, results)
             small = renderer(candidate, [n for n in order if n != IO_LIST_SHEET])        # the IO List does not depend on the counts
             sections = {**first, **small}
             again = _counts_from(sections)

@@ -52,8 +52,35 @@ def find_cover_sheet(wb) -> Optional[str]:
     return next((n for n in wb.sheetnames if _key(n) in COVER_SHEET_NAMES), None)
 
 
+_CELL_REF = re.compile(r"\$?[A-Z]{1,3}\$?\d+(:\$?[A-Z]{1,3}\$?\d+)?", re.I)
+
+
+def _stays_valid(formula, dst_wb) -> bool:
+    """A rule or drop-down formula copied into another workbook must not point at a sheet or name that is not there."""
+    text = str(formula or "").strip().lstrip("=")
+    if '"' not in text and "!" in text:
+        return False
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", text) and not _CELL_REF.fullmatch(text) and text.upper() not in ("TRUE", "FALSE"):
+        return text in dst_wb.defined_names
+    return True
+
+
+def _copy_rules(src, ws) -> None:
+    """Conditional formatting and drop-down lists / data validation."""
+    for block in src.conditional_formatting:
+        for rule in block.rules:
+            if all(_stays_valid(f, ws.parent) for f in (rule.formula or [])):
+                new = copy(rule)
+                new.dxfId = None                              # the style travels with the rule and is numbered again on save
+                ws.conditional_formatting.add(str(block.sqref), new)
+    for rule in src.data_validations.dataValidation:
+        if _stays_valid(rule.formula1, ws.parent) and _stays_valid(rule.formula2, ws.parent):
+            ws.add_data_validation(copy(rule))
+
+
 def _copy_sheet(src, dst_wb, title: str, index: int):
-    """Cross-workbook copy of one sheet: values, formulas, styles, merges, sizes, page setup, print area, pictures."""
+    """Cross-workbook copy of one sheet: values, formulas, styles, merges, sizes, page setup, print area, pictures,
+    conditional formatting and drop-down lists. Drawn shapes and the page header / footer are put back by the caller."""
     ws = dst_wb.create_sheet(title=title, index=index)
     for row in src.iter_rows():
         for c in row:
@@ -67,8 +94,10 @@ def _copy_sheet(src, dst_wb, title: str, index: int):
         ws.merge_cells(str(m))
     explicit_colours(src, ws)                # the other workbook's palette would turn grey lines red and white cells green
     for k, dim in src.column_dimensions.items():
-        ws.column_dimensions[k].width = dim.width
-        ws.column_dimensions[k].hidden = dim.hidden
+        new = ws.column_dimensions[k]
+        new.width, new.hidden = dim.width, dim.hidden
+        new.min, new.max = dim.min, dim.max              # one entry can cover a run of columns
+    ws.sheet_format = copy(src.sheet_format)             # default column width and row height
     for k, dim in src.row_dimensions.items():
         ws.row_dimensions[k].height = dim.height
         ws.row_dimensions[k].hidden = dim.hidden
@@ -86,6 +115,7 @@ def _copy_sheet(src, dst_wb, title: str, index: int):
     except Exception:
         pass
     ws.sheet_view.showGridLines = src.sheet_view.showGridLines
+    _copy_rules(src, ws)
     for img in getattr(src, "_images", []):
         try:
             new = XLImage(io.BytesIO(img._data()))
@@ -107,7 +137,8 @@ def insert_cover(workbook: bytes, cover: bytes, draft: bool = False) -> tuple[by
     if existing:
         del wb[existing]
     cw = openpyxl.load_workbook(io.BytesIO(cover))
-    ws = _copy_sheet(cw.worksheets[0], wb, title, index)
+    source = cw.worksheets[0]
+    ws = _copy_sheet(source, wb, title, index)
     if draft:
         ws.oddHeader.center.text = DRAFT_TEXT
         ws.oddHeader.center.size = 14
@@ -123,8 +154,13 @@ def insert_cover(workbook: bytes, cover: bytes, draft: bool = False) -> tuple[by
     buf = io.BytesIO()
     wb.save(buf)
     out = buf.getvalue()
-    from .workbook_assembly import restore_template_fidelity
-    return restore_template_fidelity(out, workbook, others), title
+    from .workbook_assembly import restore_template_drawings, restore_template_fidelity
+    out = restore_template_fidelity(out, workbook, others)
+    # the cover's drawn shapes and page header / footer, which openpyxl cannot carry from one workbook to another
+    renamed = {title: source.title}
+    if draft:                                        # its header is the DRAFT notice written above
+        return restore_template_drawings(out, cover, [title], renamed), title
+    return restore_template_fidelity(out, cover, [title], source_names=renamed), title
 
 
 def insert_cover_in_zip(package: bytes, cover: bytes, draft: bool = False) -> bytes:
